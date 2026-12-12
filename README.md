@@ -23,8 +23,11 @@ Common Linux and macOS setups:
 # Debian or Ubuntu
 sudo apt-get update && sudo apt-get install build-essential
 
-# Fedora or RHEL
-sudo dnf groupinstall "Development Tools"
+# Fedora (DNF5: install the C toolchain group by ID)
+sudo dnf group install c-development
+
+# RHEL
+sudo dnf group install "Development Tools"
 
 # Arch Linux
 sudo pacman -S --needed base-devel
