@@ -31,14 +31,37 @@ fn success(output: Output) {
     );
 }
 
+fn run_args(args: &[String]) -> Output {
+    Command::new(BIN).args(args).output().unwrap()
+}
+
+/// Render `value` in one of the four documented spellings of a flag:
+/// `-flag value`, `-flag=value`, `--flag value`, and `--flag=value`.
+fn flag_form(flag: &str, value: &str, form: usize) -> Vec<String> {
+    match form {
+        0 => vec![format!("-{flag}"), value.to_owned()],
+        1 => vec![format!("-{flag}={value}")],
+        2 => vec![format!("--{flag}"), value.to_owned()],
+        _ => vec![format!("--{flag}={value}")],
+    }
+}
+
 struct Server(Child);
 
 impl Server {
     fn start(db: &Path) -> (Self, String) {
+        Self::start_with_args(vec![
+            "--db".to_owned(),
+            db.to_str().unwrap().to_owned(),
+            "serve".to_owned(),
+            "--addr".to_owned(),
+            "127.0.0.1:0".to_owned(),
+        ])
+    }
+
+    fn start_with_args(args: Vec<String>) -> (Self, String) {
         let child = Command::new(BIN)
-            .arg("--db")
-            .arg(db)
-            .args(["serve", "--addr", "127.0.0.1:0"])
+            .args(&args)
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -207,4 +230,128 @@ fn preserves_go_style_flag_values() {
         .query_row("SELECT title FROM articles", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "-slug");
+}
+
+#[test]
+fn draft_accepts_all_flag_dash_and_equals_forms() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    let stored = |db: &Path, slug: &str, title: &str| {
+        let connection = Connection::open(db).unwrap();
+        let (stored_slug, stored_title, body): (String, String, String) = connection
+            .query_row(
+                "SELECT slug, title, body FROM articles WHERE slug = ?1",
+                [slug],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_slug, slug);
+        assert_eq!(stored_title, title);
+        assert_eq!(body, "content");
+    };
+    let mut case = 0;
+    // Vary one flag at a time so each spelling is exercised for the
+    // database, slug, title, and input file flags.
+    for flag in ["db", "slug", "title", "file"] {
+        for form in 0..4 {
+            case += 1;
+            let db = tmp.path().join(format!("vary-{case}.db"));
+            let slug = format!("vary-{case}");
+            let title = format!("Title {case} = details");
+            let mut forms = [
+                flag_form("db", db.to_str().unwrap(), 2),
+                flag_form("slug", &slug, 2),
+                flag_form("title", &title, 2),
+                flag_form("file", file.to_str().unwrap(), 2),
+            ];
+            let index = match flag {
+                "db" => 0,
+                "slug" => 1,
+                "title" => 2,
+                _ => 3,
+            };
+            forms[index] = flag_form(
+                flag,
+                match flag {
+                    "db" => db.to_str().unwrap(),
+                    "slug" => &slug,
+                    "title" => &title,
+                    _ => file.to_str().unwrap(),
+                },
+                form,
+            );
+            let mut args = forms[0].clone();
+            args.push("draft".to_owned());
+            args.extend(forms[1].iter().chain(&forms[2]).chain(&forms[3]).cloned());
+            success(run_args(&args));
+            stored(&db, &slug, &title);
+        }
+    }
+    // Use one spelling for every flag at a time, including the inline
+    // equals forms back to back.
+    for form in 0..4 {
+        case += 1;
+        let db = tmp.path().join(format!("same-{case}.db"));
+        let slug = format!("same-{case}");
+        let title = format!("Title {case} = details");
+        let mut args = flag_form("db", db.to_str().unwrap(), form);
+        args.push("draft".to_owned());
+        args.extend(flag_form("slug", &slug, form));
+        args.extend(flag_form("title", &title, form));
+        args.extend(flag_form("file", file.to_str().unwrap(), form));
+        success(run_args(&args));
+        stored(&db, &slug, &title);
+    }
+}
+
+#[test]
+fn publish_accepts_all_slug_flag_dash_and_equals_forms() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    for form in 0..4 {
+        let db = tmp.path().join(format!("publish-{form}.db"));
+        let slug = format!("publish-{form}");
+        success(cli(
+            &db,
+            &[
+                "draft",
+                "--slug",
+                &slug,
+                "--title",
+                "Title",
+                "--file",
+                file.to_str().unwrap(),
+            ],
+        ));
+        let mut args = flag_form("db", db.to_str().unwrap(), form);
+        args.push("publish".to_owned());
+        args.extend(flag_form("slug", &slug, form));
+        success(run_args(&args));
+        let connection = Connection::open(&db).unwrap();
+        let published_at: i64 = connection
+            .query_row(
+                "SELECT published_at FROM articles WHERE slug = ?1",
+                [&slug],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(published_at > 0);
+    }
+}
+
+#[test]
+fn serve_accepts_all_addr_flag_dash_and_equals_forms() {
+    let tmp = tempfile::tempdir().unwrap();
+    for form in 0..4 {
+        let db = tmp.path().join(format!("serve-{form}.db"));
+        let mut args = flag_form("db", db.to_str().unwrap(), form);
+        args.push("serve".to_owned());
+        args.extend(flag_form("addr", "127.0.0.1:0", form));
+        let (server, address) = Server::start_with_args(args);
+        let (headers, _) = get(&address, "/");
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+        drop(server);
+    }
 }
