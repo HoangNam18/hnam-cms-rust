@@ -143,15 +143,24 @@ def check_private(port, slug, title):
 
 def record(database, slug):
     with contextlib.closing(sqlite3.connect(database)) as connection:
-        return connection.execute(
-            "SELECT id, title, body, published_at FROM articles WHERE slug = ?", (slug,)
-        ).fetchone()
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 1:
+            query = "SELECT id, title, body, published_at FROM articles WHERE slug = ?"
+        else:
+            check(version == 2, f"unsupported acceptance fixture schema v{version}")
+            query = (
+                "SELECT a.id, r.title, r.body, a.published_at FROM articles a "
+                "JOIN article_revisions r ON r.id = a.draft_revision_id WHERE a.slug = ?"
+            )
+        return connection.execute(query, (slug,)).fetchone()
 
 
 def check_database(database):
     with contextlib.closing(sqlite3.connect(database)) as connection:
-        check(connection.execute("PRAGMA user_version").fetchone() == (1,), "expected SQLite schema v1")
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        check(version in (1, 2), f"unsupported acceptance fixture schema v{version}")
         check(connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite integrity check failed")
+        return version
 
 
 def lifecycle(binary, directory):
@@ -185,7 +194,7 @@ def lifecycle(binary, directory):
     with server(binary, database, directory / "restarted.log") as port:
         page = check_detail(port, PUBLIC, TITLE)
         check('datetime="2023-11-14"' in page, "publication date differs after restart")
-    check_database(database)
+    return check_database(database)
 
 
 def handoff(creator, receiver, directory):
@@ -213,7 +222,7 @@ def handoff(creator, receiver, directory):
         check_detail(port, PUBLIC, TITLE)
     check(record(copied, PUBLIC) == original_public, "handoff changed the original published record")
     check(record(original, DRAFT) == original_draft, "the receiver changed the source database")
-    check_database(copied)
+    return check_database(copied)
 
 
 def main():
@@ -232,21 +241,25 @@ def main():
         parser.error("--work-dir must be an existing directory")
 
     try:
+        versions = set()
         with tempfile.TemporaryDirectory(prefix="cms-acceptance-", dir=args.work_dir) as tmp:
             root = Path(tmp)
             for name, binary in binaries.items():
                 directory = root / name
                 directory.mkdir()
                 print(f"RUN {name}: CLI and HTTP publishing lifecycle", flush=True)
-                lifecycle(binary, directory)
+                versions.add(lifecycle(binary, directory))
                 print(f"PASS {name}: CLI and HTTP publishing lifecycle", flush=True)
             if len(binaries) == 2:
+                check(len(versions) == 1, "paired handoff requires binaries on the same SQLite schema version")
+                version = versions.pop()
                 for creator, receiver in (("go", "rust"), ("rust", "go")):
                     directory = root / f"{creator}-to-{receiver}"
                     directory.mkdir()
-                    print(f"RUN {creator} -> {receiver} -> {creator}: SQLite v1 handoff", flush=True)
-                    handoff(binaries[creator], binaries[receiver], directory)
-                    print(f"PASS {creator} -> {receiver} -> {creator}: SQLite v1 handoff", flush=True)
+                    print(f"RUN {creator} -> {receiver} -> {creator}: SQLite v{version} handoff", flush=True)
+                    check(handoff(binaries[creator], binaries[receiver], directory) == version,
+                          "database schema version changed during the handoff")
+                    print(f"PASS {creator} -> {receiver} -> {creator}: SQLite v{version} handoff", flush=True)
                 print("PASS both backends conform to the milestone-zero acceptance contract")
             else:
                 print("SQLite handoff checks require both binaries.")
