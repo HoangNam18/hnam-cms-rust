@@ -1,0 +1,32 @@
+{
+  "name": "hnam-cms-admin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "test": "playwright test --workers=1"
+  },
+  "dependencies": {
+    "@lucide/vue": "1.91.0",
+    "@tiptap/core": "3.35.2",
+    "@tiptap/extension-bold": "3.35.2",
+    "@tiptap/extension-document": "3.35.2",
+    "@tiptap/extension-hard-break": "3.35.2",
+    "@tiptap/extension-heading": "3.35.2",
+    "@tiptap/extension-link": "3.35.2",
+    "@tiptap/extension-list": "3.35.2",
+    "@tiptap/extension-paragraph": "3.35.2",
+    "@tiptap/extension-text": "3.35.2",
+    "@tiptap/extensions": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/vue-3": "3.35.2",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@vitejs/plugin-vue": "6.1.1",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vue-tsc": "3.4.1"
+  }
+}

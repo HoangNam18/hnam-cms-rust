@@ -7,10 +7,13 @@ use serde::Serialize;
 use crate::{
     auth::{self, ClientError},
     content::validate_text,
+    editorial::{self, Block, Metadata},
 };
 
 #[derive(Serialize)]
 struct Revision {
+    author: Option<String>,
+    blocks: Option<Vec<Block>>,
     id: i64,
     title: String,
     body: String,
@@ -37,10 +40,11 @@ pub fn append_revision(
     title: &str,
     body: &str,
     edit: bool,
+    meta: &Metadata,
 ) -> Result<()> {
     transaction.execute(
-        "INSERT INTO article_revisions (article_id, title, body, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![article, title, body, now()?],
+        "INSERT INTO article_revisions (article_id, title, body, created_at, author_id, blocks) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![article, title, body, now()?, meta.author, meta.encode(body)?],
     )?;
     transaction.execute(
         "UPDATE articles SET draft_revision_id = ?1, lock_version = lock_version + ?2 WHERE id = ?3",
@@ -55,6 +59,7 @@ pub fn save_draft(
     title: &str,
     body: &str,
     expected: i64,
+    meta: Metadata,
 ) -> Result<()> {
     let title = validate_text(title, body)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -67,15 +72,15 @@ pub fn save_draft(
         .optional()?
         .ok_or(ClientError::NotFound)?;
     ensure!(version == expected, ClientError::Conflict);
-    append_revision(&transaction, article, title, body, true)?;
+    append_revision(&transaction, article, title, body, true, &meta)?;
     transaction.commit()?;
     Ok(())
 }
 
 pub fn history(connection: &Connection, slug: &str) -> Result<History> {
     let mut statement = connection.prepare(
-        "SELECT a.lock_version, a.draft_revision_id, a.published_revision_id, r.id, r.title, r.body, r.created_at
-         FROM articles a JOIN article_revisions r ON r.article_id = a.id WHERE a.slug = ?1 ORDER BY r.id DESC",
+        "SELECT a.lock_version, a.draft_revision_id, a.published_revision_id, r.id, r.title, r.body, r.created_at,u.username,r.blocks
+         FROM articles a JOIN article_revisions r ON r.article_id = a.id LEFT JOIN users u ON u.id=r.author_id WHERE a.slug = ?1 ORDER BY r.id DESC",
     )?;
     let mut rows = statement.query([slug])?;
     let first = rows.next()?.ok_or(ClientError::NotFound)?;
@@ -92,6 +97,8 @@ pub fn history(connection: &Connection, slug: &str) -> Result<History> {
             title: revision.get(4)?,
             body: revision.get(5)?,
             created_at: revision.get(6)?,
+            author: revision.get(7)?,
+            blocks: editorial::decode(revision.get(8)?)?,
         });
         row = rows.next()?;
     }

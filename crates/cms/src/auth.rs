@@ -203,7 +203,7 @@ mod tests {
         create_user(&db, "reviewer", "publisher", password.as_bytes()).unwrap();
         let (_, editor) = login(&mut db, "staff", password, "").unwrap();
         let (publisher, token) = login(&mut db, "reviewer", password, "").unwrap();
-        content::create_draft(&mut db, "demo", "Demo", "First draft").unwrap();
+        content::create_draft(&mut db, "demo", "Demo", "First draft", Default::default()).unwrap();
         let target = db
             .query_row(
                 "SELECT draft_revision_id, lock_version FROM articles",

@@ -10,7 +10,7 @@ use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
     body::to_bytes,
-    extract::{ConnectInfo, MatchedPath, Path, Request, State},
+    extract::{ConnectInfo, MatchedPath, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,7 +23,9 @@ use tokio::{sync::Semaphore, task::spawn_blocking};
 
 use crate::{
     auth::{self, ClientError},
-    content, revisions,
+    content,
+    editorial::{self, Metadata},
+    revisions, site,
 };
 
 struct Attempt {
@@ -85,7 +87,8 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         .route("/api/v1/auth/login", post(dispatch))
         .route("/api/v1/auth/logout", post(dispatch))
         .route("/api/v1/auth/me", get(dispatch))
-        .route("/api/v1/articles", post(dispatch))
+        .route("/api/v1/articles", get(dispatch).post(dispatch))
+        .route("/api/v1/articles/{slug}/preview/{id}", get(dispatch))
         .route("/api/v1/articles/{slug}", get(dispatch))
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
@@ -269,6 +272,7 @@ struct Draft {
     slug: String,
     title: String,
     body: String,
+    blocks: Option<Vec<editorial::Block>>,
 }
 
 #[derive(Deserialize)]
@@ -276,6 +280,7 @@ struct Draft {
 struct Edit {
     title: String,
     body: String,
+    blocks: Option<Vec<editorial::Block>>,
     version: i64,
 }
 
@@ -313,13 +318,44 @@ async fn dispatch(
     }
     let slug = params.remove("slug").unwrap_or_default();
     match matched.as_str() {
+        "/api/v1/articles" if request.method() != Method::POST => {
+            let Ok(Query(filter)) = Query::<editorial::Filter>::try_from_uri(request.uri()) else {
+                return failure(StatusCode::BAD_REQUEST, "invalid_input");
+            };
+            match run(&admin, move |db| editorial::list(db, filter)).await {
+                Ok(list) => Json(list).into_response(),
+                Err(error) => response_error(error),
+            }
+        }
+        "/api/v1/articles/{slug}/preview/{id}" => {
+            let Some(id) = params
+                .get("id")
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            else {
+                return failure(StatusCode::BAD_REQUEST, "invalid_input");
+            };
+            match run(&admin, move |db| editorial::preview(db, &slug, id)).await {
+                Ok(article) => site::preview(article),
+                Err(error) => response_error(error),
+            }
+        }
         "/api/v1/articles" => {
             let input: Draft = match decode(request, 7 << 20).await {
                 Ok(input) => input,
                 Err(error) => return error,
             };
             match run(&admin, move |db| {
-                content::create_draft(db, &input.slug, &input.title, &input.body)?;
+                content::create_draft(
+                    db,
+                    &input.slug,
+                    &input.title,
+                    &input.body,
+                    Metadata {
+                        author: Some(user.id),
+                        blocks: input.blocks,
+                    },
+                )?;
                 Ok(input.slug)
             })
             .await
@@ -343,7 +379,17 @@ async fn dispatch(
                 return failure(StatusCode::BAD_REQUEST, "invalid_input");
             }
             match run(&admin, move |db| {
-                revisions::save_draft(db, &slug, &input.title, &input.body, input.version)
+                revisions::save_draft(
+                    db,
+                    &slug,
+                    &input.title,
+                    &input.body,
+                    input.version,
+                    Metadata {
+                        author: Some(user.id),
+                        blocks: input.blocks,
+                    },
+                )
             })
             .await
             {
