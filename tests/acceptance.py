@@ -147,7 +147,7 @@ def record(database, slug):
         if version == 1:
             query = "SELECT id, title, body, published_at FROM articles WHERE slug = ?"
         else:
-            check(version in (2, 3), f"unsupported acceptance fixture schema v{version}")
+            check(version in (2, 3, 4), f"unsupported acceptance fixture schema v{version}")
             query = (
                 "SELECT a.id, r.title, r.body, a.published_at FROM articles a "
                 "JOIN article_revisions r ON r.id = a.draft_revision_id WHERE a.slug = ?"
@@ -158,7 +158,7 @@ def record(database, slug):
 def check_database(database):
     with contextlib.closing(sqlite3.connect(database)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        check(version in (1, 2, 3), f"unsupported acceptance fixture schema v{version}")
+        check(version in (1, 2, 3, 4), f"unsupported acceptance fixture schema v{version}")
         check(connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite integrity check failed")
         return version
 
