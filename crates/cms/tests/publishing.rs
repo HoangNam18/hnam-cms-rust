@@ -4,7 +4,7 @@ use std::{
     net::TcpStream,
     path::Path,
     process::{Child, Command, Output, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
@@ -31,7 +31,10 @@ fn success(output: Output) {
     );
 }
 
-struct Server(Child);
+struct Server {
+    child: Child,
+    logs: Arc<Mutex<Vec<String>>>,
+}
 
 impl Server {
     fn start(db: &Path) -> (Self, String) {
@@ -42,14 +45,17 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut server = Self(child);
-        let stderr = server.0.stderr.take().unwrap();
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let logs_clone = logs.clone();
+        let mut server = Self { child, logs };
+        let stderr = server.child.stderr.take().unwrap();
         let (send, receive) = mpsc::channel();
         thread::spawn(move || {
             let mut lines = BufReader::new(stderr).lines();
             let _ = send.send(lines.next().transpose());
             for line in lines.map_while(Result::ok) {
                 eprintln!("{line}");
+                logs_clone.lock().unwrap().push(line);
             }
         });
         let line = receive
@@ -60,12 +66,16 @@ impl Server {
         let address = line.strip_prefix("Serving CMS at http://").expect(&line);
         (server, address.to_owned())
     }
+
+    fn logs(&self) -> Vec<String> {
+        self.logs.lock().unwrap().clone()
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -207,4 +217,45 @@ fn preserves_go_style_flag_values() {
         .query_row("SELECT title FROM articles", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "-slug");
+}
+
+#[test]
+fn logs_requests_without_exposing_body_or_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "top secret body material").unwrap();
+    let slug = "logged-article";
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "--slug",
+            slug,
+            "--title",
+            "Logged Article",
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    success(cli(&db, &["publish", "--slug", slug]));
+    let path = format!("/articles/{slug}");
+    let (server, address) = Server::start(&db);
+    let (headers, page) = get(&address, &path);
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(page.contains("top secret body material"));
+    thread::sleep(Duration::from_millis(250));
+    let logs = server.logs();
+    drop(server);
+    let joined = logs.join("\n");
+    let method = "\"method\":\"GET\"";
+    let route = format!("\"route\":\"{path}\"");
+    assert!(joined.contains(method), "expected GET method in logs: {joined}");
+    assert!(joined.contains(&route), "expected route in logs: {joined}");
+    assert!(joined.contains("\"status\":200"), "expected 200 status in logs: {joined}");
+    assert!(joined.contains("\"latency\""), "expected latency in logs: {joined}");
+    assert!(
+        !joined.contains("top secret body material"),
+        "article body must not appear in logs: {joined}"
+    );
 }

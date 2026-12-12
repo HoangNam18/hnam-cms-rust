@@ -1,10 +1,11 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result};
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{Path, Request, State},
     http::{StatusCode, header},
+    middleware,
     response::{Html, IntoResponse, Response},
     routing::get,
 };
@@ -12,6 +13,7 @@ use chrono::DateTime;
 use minijinja::{Environment, context};
 use serde::Serialize;
 use tokio::{net::TcpListener, task::spawn_blocking};
+use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::content::{self, ArticleSummary};
 
@@ -46,11 +48,17 @@ impl TryFrom<ArticleSummary> for Summary {
 }
 
 pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
+    fmt()
+        .json()
+        .with_writer(io::stderr)
+        .with_env_filter(EnvFilter::new("info"))
+        .init();
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
     let app = Router::new()
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
+        .layer(middleware::from_fn(log_requests))
         .with_state(Arc::new(Site { db, templates }));
     let listener = TcpListener::bind(addr)
         .await
@@ -60,6 +68,22 @@ pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
+}
+
+async fn log_requests(request: Request, next: middleware::Next) -> Response {
+    let method = request.method().clone();
+    let route = request.uri().clone();
+    let start = Instant::now();
+    let response = next.run(request).await;
+    let latency = start.elapsed();
+    tracing::info!(
+        method = %method,
+        route = %route,
+        status = response.status().as_u16(),
+        latency = ?latency,
+        "http request",
+    );
+    response
 }
 
 async fn shutdown() {
