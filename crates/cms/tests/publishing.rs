@@ -147,6 +147,58 @@ fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
 }
 
 #[test]
+fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("fixture.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "-slug",
+            "seed",
+            "-title",
+            "Seed",
+            "-file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    let timestamp = 1_700_000_000_i64;
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection.execute("DELETE FROM articles", []).unwrap();
+        for slug in ["zulu", "alpha", "mike"] {
+            connection
+                .execute(
+                    "INSERT INTO articles (slug, title, body, published_at)
+                     VALUES (?1, ?2, 'body', ?3)",
+                    rusqlite::params![slug, format!("Title {slug}"), timestamp],
+                )
+                .unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO articles (slug, title, body, published_at)
+                 VALUES ('draft-only', 'Draft only', 'body', NULL)",
+                [],
+            )
+            .unwrap();
+    }
+
+    let (server, address) = Server::start(&db);
+    let (headers, index) = get(&address, "/");
+    assert!(headers.starts_with("http/1.1 200"));
+    let alpha = index.find("/articles/alpha").expect(&index);
+    let mike = index.find("/articles/mike").expect(&index);
+    let zulu = index.find("/articles/zulu").expect(&index);
+    assert!(alpha < mike && mike < zulu, "{index}");
+    assert!(!index.contains("draft-only"));
+    assert!(!index.contains("Draft only"));
+    drop(server);
+}
+
+#[test]
 fn rejects_invalid_articles_and_unknown_schema_versions() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
