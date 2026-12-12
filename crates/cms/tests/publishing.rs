@@ -233,12 +233,17 @@ fn preserves_go_style_flag_values() {
     assert_eq!(title, "-slug");
 }
 
+// The published text lives in article_revisions once the schema has
+// revisions, so read it through articles.published_revision_id instead
+// of assuming title and body are still columns of articles.
 #[cfg(unix)]
 fn assert_published(db: &Path, title: &str, body: &str) {
     let connection = Connection::open(db).unwrap();
     let (stored_title, stored_body, published_at): (String, String, i64) = connection
         .query_row(
-            "SELECT title, body, published_at FROM articles WHERE slug = 'literal-path'",
+            "SELECT r.title, r.body, a.published_at
+             FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+             WHERE a.slug = 'literal-path'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
