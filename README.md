@@ -20,4 +20,14 @@ Open [the published article](http://127.0.0.1:8098/articles/hello). The server b
 
 The CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. To try an existing version 1 SQLite database from HNAM CMS for Go, stop the Go process and pass a copy of its database to `--db`.
 
+## Benchmarks
+
+The `lookup` benchmark builds a deterministic SQLite fixture with mixed published and draft articles, then times published article detail lookups and the public listing. It prints the fixture size and per-query latency (mean, p50, p95) so the same run can be repeated on another machine:
+
+```sh
+cargo bench --bench lookup --locked
+```
+
+Use `CMS_BENCH_ARTICLES`, `CMS_BENCH_DETAIL_ITERATIONS`, and `CMS_BENCH_LIST_ITERATIONS` to change the fixture size or sample count. The fixture seed and row contents are fixed.
+
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).
