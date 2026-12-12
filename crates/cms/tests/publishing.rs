@@ -215,17 +215,25 @@ fn head_matches_get_status_and_cache_headers_with_empty_body() {
             Some(cache_control),
             "HEAD {path}"
         );
-        assert_eq!(
-            header_value(&head_headers, "cache-control"),
-            header_value(&get_headers, "cache-control"),
-            "HEAD {path}"
-        );
-        for name in ["content-type", "content-length", "x-content-type-options"] {
-            assert_eq!(
-                header_value(&head_headers, name),
-                header_value(&get_headers, name),
-                "HEAD {path} header {name}"
+        // Assert required headers are present in both responses before
+        // comparing them, so two missing values cannot compare equal.
+        for name in [
+            "cache-control",
+            "content-type",
+            "content-length",
+            "x-content-type-options",
+        ] {
+            let get_value = header_value(&get_headers, name);
+            let head_value = header_value(&head_headers, name);
+            assert!(
+                get_value.is_some_and(|value| !value.is_empty()),
+                "GET {path} missing required header {name}"
             );
+            assert!(
+                head_value.is_some_and(|value| !value.is_empty()),
+                "HEAD {path} missing required header {name}"
+            );
+            assert_eq!(head_value, get_value, "HEAD {path} header {name}");
         }
         assert!(!get_body.is_empty(), "GET {path} should have a body");
         assert!(head_body.is_empty(), "HEAD {path} should have no body");
