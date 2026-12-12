@@ -31,6 +31,11 @@ fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     Ok(connection)
 }
 
+/// Schema version after the shared translation migration (`translations.sql`).
+/// Version 2 is reserved for the revisions migration in PR #66, whose writer
+/// applies the same `translations.sql` on top of its v2 articles table.
+const TRANSLATION_SCHEMA_VERSION: i64 = 3;
+
 pub fn open_for_write(path: &Path) -> Result<Connection> {
     let mut connection = open(
         path,
@@ -39,11 +44,19 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match version {
-        0 => transaction.execute_batch(include_str!("schema.sql"))?,
-        1 => (),
+        0 => {
+            transaction.execute_batch(include_str!("schema.sql"))?;
+            apply_translation_migration(&transaction)?;
+        }
+        1 => apply_translation_migration(&transaction)?,
+        TRANSLATION_SCHEMA_VERSION => {
+            ensure!(
+                has_translation_columns(&transaction)?,
+                "corrupt SQLite schema version {version}: translation columns missing"
+            );
+        }
         _ => bail!("unsupported SQLite schema version {version}"),
     }
-    ensure_translation_schema(&transaction)?;
     transaction.commit()?;
     Ok(connection)
 }
@@ -60,32 +73,33 @@ fn column_exists(connection: &Connection, column: &str) -> Result<bool> {
     Ok(false)
 }
 
-fn ensure_translation_schema(connection: &Connection) -> Result<()> {
-    if !column_exists(connection, "language")? {
+fn apply_translation_migration(connection: &Connection) -> Result<()> {
+    if column_exists(connection, "language")? && column_exists(connection, "translation_id")? {
+        // Database already touched by the pre-versioning code that added the
+        // columns at user_version 1: finish the same backfill and advance
+        // the version in this transaction instead of re-adding columns.
         connection.execute(
-            "ALTER TABLE articles ADD COLUMN language TEXT NOT NULL DEFAULT 'vi'",
+            "UPDATE articles SET language = 'vi' WHERE language IS NULL OR language = ''",
             [],
         )?;
-    }
-    connection.execute(
-        "UPDATE articles SET language = 'vi' WHERE language IS NULL OR language = ''",
-        [],
-    )?;
-    if !column_exists(connection, "translation_id")? {
         connection.execute(
-            "ALTER TABLE articles ADD COLUMN translation_id TEXT NOT NULL DEFAULT ''",
+            "UPDATE articles SET translation_id = slug WHERE translation_id IS NULL OR translation_id = ''",
             [],
         )?;
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS articles_translation_language
+             ON articles (translation_id, language)",
+            [],
+        )?;
+        connection.pragma_update(None, "user_version", TRANSLATION_SCHEMA_VERSION)?;
+        return Ok(());
     }
-    connection.execute(
-        "UPDATE articles SET translation_id = slug WHERE translation_id IS NULL OR translation_id = ''",
-        [],
-    )?;
-    connection.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS articles_translation_language
-         ON articles (translation_id, language)",
-        [],
-    )?;
+    // Clean v1 (or, for the combined writer, v2) database: apply the shared
+    // migration file. It backfills translation_id from slug and advances
+    // user_version to TRANSLATION_SCHEMA_VERSION in the same transaction, so
+    // a pre-translation writer rejects the database instead of inserting
+    // unrelated articles with the empty translation_id default.
+    connection.execute_batch(include_str!("translations.sql"))?;
     Ok(())
 }
 
@@ -276,9 +290,12 @@ pub fn find_counterpart(path: &Path, slug: &str, language: &str) -> Result<Optio
             .optional()
             .map_err(Into::into);
     }
+    // A public counterpart may only be resolved from a published source:
+    // an unpublished source slug must not expose that a translation of a
+    // draft has been published.
     let translation_id: Option<String> = connection
         .query_row(
-            "SELECT translation_id FROM articles WHERE slug = ?1",
+            "SELECT translation_id FROM articles WHERE slug = ?1 AND published_at IS NOT NULL",
             [slug],
             |row| row.get(0),
         )
@@ -305,7 +322,8 @@ pub fn published_translations(path: &Path, slug: &str) -> Result<Vec<ArticleSumm
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let query = if has_translation_columns(&connection)? {
         "SELECT slug, title, published_at, language, translation_id FROM articles
-         WHERE translation_id = (SELECT translation_id FROM articles WHERE slug = ?1)
+         WHERE translation_id = (SELECT translation_id FROM articles WHERE slug = ?1
+                                   AND published_at IS NOT NULL)
            AND published_at IS NOT NULL
          ORDER BY language, slug"
     } else {
