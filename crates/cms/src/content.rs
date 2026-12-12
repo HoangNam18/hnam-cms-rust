@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
 
-use crate::revisions::append_revision;
+use crate::{auth::ClientError, revisions::append_revision};
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -39,12 +39,23 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         0 => {
             transaction.execute_batch(include_str!("schema.sql"))?;
             transaction.execute_batch(include_str!("revisions.sql"))?;
+            transaction.execute_batch(include_str!("auth.sql"))?;
         }
-        1 => transaction.execute_batch(include_str!("revisions.sql"))?,
-        2 => (),
+        1 => {
+            transaction.execute_batch(include_str!("revisions.sql"))?;
+            transaction.execute_batch(include_str!("auth.sql"))?;
+        }
+        2 => transaction.execute_batch(include_str!("auth.sql"))?,
+        3 => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     transaction.commit()?;
+    Ok(connection)
+}
+
+pub fn open_admin(path: &Path) -> Result<Connection> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     Ok(connection)
 }
 
@@ -62,7 +73,7 @@ pub fn create_draft(
                         .bytes()
                         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
             }),
-        "slug must have 1–120 lowercase ASCII letters or digits, with hyphens between words"
+        ClientError::Invalid
     );
     let title = validate_text(title, body)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -70,7 +81,7 @@ pub fn create_draft(
         "INSERT INTO articles (slug) VALUES (?1) ON CONFLICT (slug) DO NOTHING",
         [slug],
     )?;
-    ensure!(rows == 1, "slug already in use");
+    ensure!(rows == 1, ClientError::Conflict);
     append_revision(
         &transaction,
         transaction.last_insert_rowid(),
@@ -86,11 +97,11 @@ pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
     let title = title.trim();
     ensure!(
         !title.is_empty() && title.chars().count() <= 200,
-        "title must have 1–200 characters"
+        ClientError::Invalid
     );
     ensure!(
         !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
-        "body must have 1 byte–1 MiB of UTF-8 text"
+        ClientError::Invalid
     );
     Ok(title)
 }

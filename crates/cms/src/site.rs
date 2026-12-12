@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -45,20 +45,28 @@ impl TryFrom<ArticleSummary> for Summary {
     }
 }
 
-pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
+pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
     let app = Router::new()
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
-        .with_state(Arc::new(Site { db, templates }));
+        .with_state(Arc::new(Site {
+            db: db.clone(),
+            templates,
+        }));
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
-    eprintln!("Serving CMS at http://{}", listener.local_addr()?);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let address = listener.local_addr()?;
+    let app = app.merge(crate::admin::routes(db, address, origin)?);
+    eprintln!("Serving CMS at http://{address}");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 

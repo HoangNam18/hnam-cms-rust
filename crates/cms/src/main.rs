@@ -1,3 +1,5 @@
+mod admin;
+mod auth;
 mod content;
 mod revisions;
 mod site;
@@ -6,12 +8,12 @@ use std::{
     env,
     ffi::OsString,
     fs::File,
-    io::Read,
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -29,6 +31,8 @@ enum Command {
     Serve {
         #[arg(long, allow_hyphen_values = true, default_value = "127.0.0.1:8098")]
         addr: String,
+        #[arg(long)]
+        origin: Option<String>,
     },
     /// Save a new unpublished article from a UTF-8 text file.
     Draft {
@@ -64,6 +68,27 @@ enum Command {
         #[arg(long, allow_hyphen_values = true)]
         slug: String,
     },
+    /// Manage local editorial accounts.
+    User {
+        #[command(subcommand)]
+        action: UserCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum UserCommand {
+    /// Create an account. Read its password from stdin.
+    Create {
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        role: String,
+    },
+    /// Disable an account and revoke its sessions.
+    Disable {
+        #[arg(long)]
+        username: String,
+    },
 }
 
 fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item = OsString> {
@@ -78,7 +103,17 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
         let option = name.strip_prefix("--").or_else(|| name.strip_prefix('-'));
         if matches!(
             option,
-            Some("db" | "addr" | "slug" | "title" | "file" | "revision" | "version")
+            Some(
+                "db" | "addr"
+                    | "slug"
+                    | "title"
+                    | "file"
+                    | "revision"
+                    | "version"
+                    | "origin"
+                    | "username"
+                    | "role"
+            )
         ) {
             *expect_value = name == flag;
             if !name.starts_with("--") {
@@ -102,9 +137,9 @@ fn read_body(path: &Path) -> Result<String> {
 fn run(cli: Cli) -> Result<()> {
     let db = std::path::absolute(&cli.db).context("resolve SQLite path")?;
     match cli.command {
-        Command::Serve { addr } => {
+        Command::Serve { addr, origin } => {
             drop(content::open_for_write(&db)?);
-            tokio::runtime::Runtime::new()?.block_on(site::serve(db, &addr))?;
+            tokio::runtime::Runtime::new()?.block_on(site::serve(db, &addr, origin.as_deref()))?;
         }
         Command::Draft { slug, title, file } => {
             let body = read_body(&file)?;
@@ -120,6 +155,7 @@ fn run(cli: Cli) -> Result<()> {
                 &mut content::open_for_write(&db)?,
                 &slug,
                 revision.zip(version),
+                None,
             )?;
             println!("Bài viết đã xuất bản tại /articles/{slug}");
         }
@@ -141,6 +177,27 @@ fn run(cli: Cli) -> Result<()> {
         Command::Revisions { slug } => {
             let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
             println!("{}", serde_json::to_string(&history)?);
+        }
+        Command::User { action } => {
+            let mut connection = content::open_for_write(&db)?;
+            match action {
+                UserCommand::Create { username, role } => {
+                    ensure!(
+                        !io::stdin().is_terminal(),
+                        "read password from a non-echoing source on stdin"
+                    );
+                    let mut password = Vec::new();
+                    io::stdin().take(1027).read_to_end(&mut password)?;
+                    let secret = password.strip_suffix(b"\n").unwrap_or(&password);
+                    let secret = secret.strip_suffix(b"\r").unwrap_or(secret);
+                    let result = auth::create_user(&connection, &username, &role, secret);
+                    password.fill(0);
+                    result?;
+                }
+                UserCommand::Disable { username } => {
+                    auth::disable_user(&mut connection, &username)?
+                }
+            }
         }
     }
     Ok(())

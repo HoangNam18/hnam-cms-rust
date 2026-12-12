@@ -1,10 +1,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
-use crate::content::validate_text;
+use crate::{
+    auth::{self, ClientError},
+    content::validate_text,
+};
 
 #[derive(Serialize)]
 struct Revision {
@@ -22,7 +25,7 @@ pub struct History {
     revisions: Vec<Revision>,
 }
 
-fn now() -> Result<i64> {
+pub fn now() -> Result<i64> {
     Ok(i64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     )?)
@@ -62,8 +65,8 @@ pub fn save_draft(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?
-        .context("article not found")?;
-    ensure!(version == expected, "draft version changed");
+        .ok_or(ClientError::NotFound)?;
+    ensure!(version == expected, ClientError::Conflict);
     append_revision(&transaction, article, title, body, true)?;
     transaction.commit()?;
     Ok(())
@@ -75,7 +78,7 @@ pub fn history(connection: &Connection, slug: &str) -> Result<History> {
          FROM articles a JOIN article_revisions r ON r.article_id = a.id WHERE a.slug = ?1 ORDER BY r.id DESC",
     )?;
     let mut rows = statement.query([slug])?;
-    let first = rows.next()?.context("article not found")?;
+    let first = rows.next()?.ok_or(ClientError::NotFound)?;
     let mut history = History {
         lock_version: first.get(0)?,
         draft_revision_id: first.get(1)?,
@@ -95,16 +98,31 @@ pub fn history(connection: &Connection, slug: &str) -> Result<History> {
     Ok(history)
 }
 
-pub fn publish(connection: &mut Connection, slug: &str, target: Option<(i64, i64)>) -> Result<()> {
+pub fn publish(
+    connection: &mut Connection,
+    slug: &str,
+    target: Option<(i64, i64)>,
+    session: Option<&str>,
+) -> Result<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let actor = if let Some(token) = session {
+        let user = auth::session_user(&transaction, token)?;
+        ensure!(
+            matches!(user.role.as_str(), "publisher" | "administrator"),
+            ClientError::Forbidden
+        );
+        Some(user.id)
+    } else {
+        None
+    };
     let (article, draft, published, version): (i64, i64, Option<i64>, i64) = transaction.query_row(
         "SELECT id, draft_revision_id, published_revision_id, lock_version FROM articles WHERE slug = ?1",
         [slug],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    ).optional()?.context("article not found")?;
+    ).optional()?.ok_or(ClientError::NotFound)?;
     ensure!(
         target.is_none_or(|expected| expected == (draft, version)),
-        "draft revision or version changed"
+        ClientError::Conflict
     );
     if published == Some(draft) {
         return Ok(());
@@ -115,8 +133,8 @@ pub fn publish(connection: &mut Connection, slug: &str, target: Option<(i64, i64
         params![draft, time, article],
     )?;
     transaction.execute(
-        "INSERT INTO publication_events (article_id, revision_id, published_at) VALUES (?1, ?2, ?3)",
-        params![article, draft, time],
+        "INSERT INTO publication_events (article_id, revision_id, published_at, actor_id) VALUES (?1, ?2, ?3, ?4)",
+        params![article, draft, time, actor],
     )?;
     transaction.commit()?;
     Ok(())
