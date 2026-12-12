@@ -9,3 +9,17 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+## Acceptance checks
+
+Use Python 3.8 or later. Build the executable and run the shared suite from the repository root.
+
+```sh
+acceptance_dir=$(mktemp -d)
+cargo build --locked --target-dir "$acceptance_dir/target"
+python3 tests/acceptance.py --rust "$acceptance_dir/target/debug/hnam-cms-rust" --work-dir "$acceptance_dir"
+```
+
+To test both implementations, build the executable from [HNAM CMS for Go](https://github.com/HoangNam18/hnam-cms-go) and also pass `--go /path/to/hnam-cms-go`. The suite starts each server on an available loopback port, runs the same CLI and HTTP checks, and opens and updates copies of SQLite v1 databases in both directions. Databases and server logs are temporary.
+
+Keep `tests/acceptance.py` identical in both repositories. Put implementation-specific assertions into the respective Go or Rust test suite.
