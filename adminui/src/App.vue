@@ -11,6 +11,7 @@ import {
   Columns2,
   Eye,
   EyeOff,
+  FileMinus2,
   FileText,
   Globe2,
   History as Versions,
@@ -56,6 +57,10 @@ const draft = computed(() =>
   history.value?.revisions.find((r) => r.id === history.value!.draft_revision_id),
 )
 const comparing = ref(false)
+const withdrawal = ref<HTMLDialogElement>()
+const live = computed(() =>
+  history.value?.revisions.find((item) => item.id === history.value?.published_revision_id),
+)
 const preview = ref<HTMLDialogElement>(),
   selected = ref<Revision>(),
   html = ref('')
@@ -87,6 +92,7 @@ function clearPreview() {
 }
 function clearArticle() {
   comparing.value = false
+  withdrawal.value?.close()
   history.value = undefined
   slug.value = title.value = html.value = ''
   selected.value = undefined
@@ -290,6 +296,17 @@ async function review(revision?: Revision) {
   selected.value = target
   await nextTick()
   preview.value!.showModal()
+}
+function unpublish() {
+  if (!canPublish.value || !live.value || !history.value || dirty.value || conflict.value) return
+  const revision = live.value.id
+  const version = history.value.lock_version
+  withdrawal.value?.close()
+  run(async () => {
+    await request(articleURL() + '/unpublish', 'POST', { revision, version })
+    await reloadSaved(version + 1)
+    message.value = t('Đã ngừng xuất bản', 'Unpublished')
+  })
 }
 function publish() {
   if (
@@ -529,6 +546,14 @@ function publish() {
                 'The public version stays unchanged until publication.',
               )
             }}</small>
+            <button
+              v-if="canPublish && live"
+              class="normal withdraw"
+              :disabled="busy || dirty || conflict"
+              @click="withdrawal?.showModal()"
+            >
+              <FileMinus2 />{{ t('Ngừng xuất bản', 'Unpublish') }}
+            </button>
           </div>
           <div class="sheet" v-if="history">
             <h2><Versions />{{ t('Lịch sử chỉnh sửa', 'Revision history') }}</h2>
@@ -556,6 +581,29 @@ function publish() {
           </div>
         </aside>
       </div>
+      <dialog
+        v-if="canPublish && live"
+        class="withdrawal"
+        ref="withdrawal"
+        aria-labelledby="withdraw-title"
+        aria-describedby="withdraw-detail"
+      >
+        <h2 id="withdraw-title">{{ t('Ngừng xuất bản?', 'Unpublish article?') }}</h2>
+        <strong>{{ live.title }}</strong>
+        <small>{{ t('Bản công khai', 'Live revision') }} #{{ live.id }} · {{ articleURL() }}</small>
+        <p id="withdraw-detail">
+          {{ t(
+            'Bài sẽ biến mất khỏi danh sách và đường dẫn công khai. Bản nháp và lịch sử vẫn được giữ lại.',
+            'The article will disappear from the public list and URL. The draft and its history will remain.',
+          ) }}
+        </p>
+        <div class="row">
+          <button class="normal" autofocus @click="withdrawal?.close()">{{ t('Hủy', 'Cancel') }}</button>
+          <button class="primary" :disabled="busy" @click="unpublish">
+            {{ t('Xác nhận ngừng xuất bản', 'Confirm unpublishing') }}
+          </button>
+        </div>
+      </dialog>
       <Comparison v-if="comparing && history" :history="history" @close="comparing = false" />
       <dialog
         ref="preview"

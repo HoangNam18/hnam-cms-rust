@@ -93,6 +93,7 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
         .route("/api/v1/articles/{slug}/publish", post(dispatch))
+        .route("/api/v1/articles/{slug}/unpublish", post(dispatch))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             origin_guard,
@@ -397,7 +398,8 @@ async fn dispatch(
                 Err(error) => response_error(error),
             }
         }
-        "/api/v1/articles/{slug}/publish" => {
+        "/api/v1/articles/{slug}/publish" | "/api/v1/articles/{slug}/unpublish" => {
+            let withdraw = matched.as_str().ends_with("/unpublish");
             if user.role == "editor" {
                 return failure(StatusCode::FORBIDDEN, "permission_denied");
             }
@@ -409,6 +411,9 @@ async fn dispatch(
                 return failure(StatusCode::BAD_REQUEST, "invalid_input");
             }
             match run(&admin, move |db| {
+                if withdraw {
+                    return revisions::unpublish(db, &slug, input.revision, input.version, &token);
+                }
                 revisions::publish(
                     db,
                     &slug,

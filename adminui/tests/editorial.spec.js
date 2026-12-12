@@ -302,6 +302,73 @@ test('mobile editing, formatting, exact preview and safe public rendering', asyn
   }
 })
 
+test('unpublish the reviewed live revision and keep the newer draft', async ({ browser }, info) => {
+  const { url, stop } = await start(info, ['editor', 'publisher'])
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const editor = await browser.newPage()
+  const guest = await browser.newPage()
+  const endpoint = url + '/api/v1/articles/ben-song'
+  const live = url + '/articles/ben-song'
+  const withdraw = button(page, 'Ngừng xuất bản')
+  const approve = button(page, 'Xác nhận ngừng xuất bản')
+  const history = async () => (await page.request.get(endpoint)).json()
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Bến sông', 'Bài hiện tại.')
+    await save(page)
+    await check(withdraw).toHaveCount(0)
+    await publish(page, 'Bến sông')
+    await withdraw.click()
+    await button(page, 'Hủy').click()
+    expect((await guest.goto(live)).status()).toBe(200)
+    await withdraw.click()
+    await login(editor, url, 'editor')
+    await editor.locator('.story').click()
+    await check(title(editor)).toHaveValue('Bến sông')
+    await check(button(editor, 'Ngừng xuất bản')).toHaveCount(0)
+    await title(editor).fill('Bến mới')
+    await body(editor).fill('Bản sửa riêng tư.')
+    await save(editor)
+    const before = await history()
+    const mutation = {
+      headers: { Origin: url },
+      data: { revision: before.published_revision_id, version: before.lock_version },
+    }
+    const path = endpoint + '/unpublish'
+    expect((await editor.request.post(path, mutation)).status()).toBe(403)
+    const stale = page.waitForResponse(path)
+    await approve.click()
+    expect((await stale).status()).toBe(409)
+    await button(page, 'Tải bản mới').click()
+    await check(title(page)).toHaveValue('Bến mới')
+    await guest.reload()
+    await check(guest.locator('article h1')).toHaveText('Bến sông')
+    await withdraw.click()
+    await check(page.getByRole('dialog').locator('strong')).toHaveText('Bến sông')
+    await page.screenshot({ path: info.outputPath('unpublish.png') })
+    await approve.click()
+    await check(page.getByRole('status')).toHaveText('Đã ngừng xuất bản')
+    await check(body(page)).toHaveText('Bản sửa riêng tư.')
+    await check(withdraw).toHaveCount(0)
+    expect((await guest.goto(live)).status()).toBe(404)
+    await guest.goto(url)
+    await check(guest.locator('main a')).toHaveCount(0)
+    expect((await page.request.post(path, mutation)).status()).toBe(204)
+    const after = await history()
+    expect(after.revisions).toEqual(before.revisions)
+    expect(after.lock_version).toBe(before.lock_version + 1)
+    expect(after.draft_revision_id).toBe(before.draft_revision_id)
+    expect(after.published_revision_id).toBeFalsy()
+    await publish(page, 'Bến mới')
+    expect((await page.request.post(path, mutation)).status()).toBe(409)
+    await guest.goto(live)
+    await check(guest.locator('article h1')).toHaveText('Bến mới')
+  } finally {
+    await Promise.all([page.close(), editor.close(), guest.close()])
+    await stop()
+  }
+})
+
 test('compare saved revisions without editing or publishing', async ({ page }, info) => {
   const { url, stop } = await start(info, ['editor'])
   const api = url + '/api/v1/articles'
