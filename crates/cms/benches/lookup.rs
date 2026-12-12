@@ -57,7 +57,8 @@ fn main() -> Result<()> {
 
     for slug in &lookups {
         let article = content::get_published(&database, slug)?;
-        let article = article.with_context(|| format!("published fixture slug {slug} was not found"))?;
+        let article =
+            article.with_context(|| format!("published fixture slug {slug} was not found"))?;
         anyhow::ensure!(
             article.summary.slug == *slug,
             "detail lookup returned slug {} for {slug}",
@@ -69,8 +70,9 @@ fn main() -> Result<()> {
     let detail = measure(detail_iterations, || {
         let slug = &lookups[cursor % lookups.len()];
         cursor += 1;
-        let article = content::get_published(&database, slug)?
-            .with_context(|| format!("published fixture slug {slug} was not found during measurement"))?;
+        let article = content::get_published(&database, slug)?.with_context(|| {
+            format!("published fixture slug {slug} was not found during measurement")
+        })?;
         anyhow::ensure!(
             article.summary.slug == *slug,
             "detail lookup returned slug {} for {slug}",
@@ -116,7 +118,7 @@ fn env_usize(name: &str, default: usize) -> usize {
 }
 
 fn build_fixture(path: &Path, articles: usize) -> Result<Fixture> {
-    let mut connection = content::open_for_write(path)?;
+    let connection = content::open_for_write(path)?;
     let mut body_bytes: i64 = 0;
     let mut published_count: i64 = 0;
     for index in 0..articles {
@@ -124,7 +126,7 @@ fn build_fixture(path: &Path, articles: usize) -> Result<Fixture> {
         let title = format!("Article {index:05}");
         let body = body(index);
         body_bytes += body.len() as i64;
-        content::create_draft(&mut connection, &slug, &title, &body)?;
+        content::create_draft(&connection, &slug, &title, &body)?;
         if index % 2 == 0 {
             content::publish(&connection, &slug)?;
             published_count += 1;
