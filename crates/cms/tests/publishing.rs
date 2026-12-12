@@ -152,7 +152,7 @@ fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
     let db = tmp.path().join("fixture.db");
     let file = tmp.path().join("article.txt");
     fs::write(&file, "content").unwrap();
-    for slug in ["zulu", "alpha", "mike", "draft-only"] {
+    for slug in ["zulu", "alpha", "mike"] {
         success(cli(
             &db,
             &[
@@ -166,6 +166,18 @@ fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
             ],
         ));
     }
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "-slug",
+            "draft-only",
+            "-title",
+            "Private headline",
+            "-file",
+            file.to_str().unwrap(),
+        ],
+    ));
     for slug in ["zulu", "alpha", "mike"] {
         success(cli(&db, &["publish", "-slug", slug]));
     }
@@ -187,8 +199,8 @@ fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
     let mike = index.find("/articles/mike").expect(&index);
     let zulu = index.find("/articles/zulu").expect(&index);
     assert!(alpha < mike && mike < zulu, "{index}");
-    assert!(!index.contains("draft-only"));
-    assert!(!index.contains("Draft only"));
+    assert!(!index.contains("/articles/draft-only"));
+    assert!(!index.contains("Private headline"));
     drop(server);
 }
 
