@@ -9,3 +9,19 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+## Admin interface
+
+The Vue, TypeScript and Tiptap sources are in `adminui/src`. The Go and Rust repositories ship the same UI source, lockfile, browser tests and compiled assets. Keep those files in sync when changing the interface. The compiled files are checked in so building the server alone does not require Node.js. Bundle notices are available at `/admin/licenses.txt`.
+
+Use Node.js 22.12 or newer for frontend work. From the repository root, run the following commands. Rebuild the executable after changing the assets.
+
+```sh
+(cd adminui && npm ci && npm run build)
+cargo build --locked
+cd adminui
+npx playwright install chromium --only-shell
+CMS_BIN=../target/debug/hnam-cms-rust npm test
+```
+
+The tests start temporary servers on loopback, create disposable users and databases, and check the Editor, Publisher, Administrator and guest views in independent Chromium contexts. Set `CMS_BIN` to your build path if it differs from the example.
