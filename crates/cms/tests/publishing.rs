@@ -84,6 +84,70 @@ fn get(address: &str, path: &str) -> (String, String) {
 }
 
 #[test]
+fn concurrent_first_open_initializes_once_for_two_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let versions = |path: &Path| {
+        let db =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let user: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let schema: i64 = db
+            .pragma_query_value(None, "schema_version", |row| row.get(0))
+            .unwrap();
+        assert!(user > 0 && schema > 0);
+        (user, schema)
+    };
+
+    // Use a single cold start as the reference across schema upgrades.
+    let control = tmp.path().join("single.db");
+    drop(Server::start(&control));
+    let expected = versions(&control);
+    eprintln!(
+        "single initialization user_version={} schema_version={}",
+        expected.0, expected.1
+    );
+
+    let db = tmp.path().join("shared.db");
+    let gate = std::sync::Barrier::new(2);
+    let start = || {
+        gate.wait();
+        Server::start(&db)
+    };
+    let (first, second) = thread::scope(|scope| {
+        let first = scope.spawn(start);
+        let second = start();
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(versions(&db), expected);
+    for (_, address) in [&first, &second] {
+        let (headers, _) = get(address, "/");
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    }
+
+    let file = tmp.path().join("body.txt");
+    fs::write(&file, "Visible from both servers").unwrap();
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "--slug",
+            "shared",
+            "--title",
+            "Shared",
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    success(cli(&db, &["publish", "--slug", "shared"]));
+    for (_, address) in [&first, &second] {
+        let (headers, body) = get(address, "/articles/shared");
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+        assert!(body.contains("Visible from both servers"));
+    }
+}
+
+#[test]
 fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms with spaces #1.db");
