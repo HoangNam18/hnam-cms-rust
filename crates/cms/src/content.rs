@@ -76,16 +76,17 @@ pub fn validate_body(body: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn create_draft(connection: &Connection, slug: &str, title: &str, body: &str) -> Result<()> {
+pub fn create_draft(connection: &Connection, slug: &str, title: &str, body: &str, published: bool) -> Result<()> {
     validate_slug(slug)?;
     validate_title(title)?;
     validate_body(body)?;
     let title = title.trim();
-    let rows = connection.execute(
-        "INSERT INTO articles (slug, title, body) VALUES (?1, ?2, ?3)
-         ON CONFLICT (slug) DO NOTHING",
-        params![slug, title, body],
-    )?;
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let columns = if published { "slug, title, body, published_at" } else { "slug, title, body" };
+    let values = if published { params![slug, title, body, now] } else { params![slug, title, body] };
+    let sql = format!("INSERT INTO articles ({columns}) VALUES ({}) ON CONFLICT (slug) DO NOTHING", 
+        (0..(if published { 4 } else { 3 })).map(|_| "?").collect::<Vec<_>>().join(", "));
+    let rows = connection.execute(&sql, values)?;
     ensure!(rows == 1, "slug already in use");
     Ok(())
 }

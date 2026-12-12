@@ -96,7 +96,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Draft { slug, title, file } => {
             let body = read_body(&file)?;
-            content::create_draft(&content::open_for_write(&db)?, &slug, &title, &body)?;
+            content::create_draft(&content::open_for_write(&db)?, &slug, &title, &body, false)?;
             println!("Đã lưu bản nháp {slug}");
         }
         Command::Publish { slug } => {

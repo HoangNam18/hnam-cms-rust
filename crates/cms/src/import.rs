@@ -209,16 +209,7 @@ struct JoomlaRow {
     state: i64,
     #[serde(default)]
     created: Option<String>,
-    #[serde(default)]
-    images: Option<JoomlaImages>,
-}
-
-#[derive(Debug, Deserialize)]
-struct JoomlaImages {
-    #[serde(default)]
-    image_intro: String,
-    #[serde(default)]
-    image_fulltext: String,
+    images: Option<serde_json::Value>,
 }
 
 struct ConflictBuilder {
@@ -411,14 +402,32 @@ fn join_body(introtext: &str, fulltext: &str) -> String {
         .join("\n\n")
 }
 
-fn media_references(images: Option<&JoomlaImages>) -> Vec<(&'static str, String)> {
+fn media_references(images: Option<&serde_json::Value>) -> Vec<(&'static str, String)> {
     let Some(images) = images else {
         return Vec::new();
     };
     let mut references = Vec::new();
+    let (image_intro_owned, image_fulltext_owned) = match images {
+        serde_json::Value::Object(obj) => {
+            let intro: String = obj.get("image_intro").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
+            let fulltext: String = obj.get("image_fulltext").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
+            (intro, fulltext)
+        }
+        serde_json::Value::String(s) => {
+            let (intro, fulltext) = if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(s) {
+                let intro: String = parsed.get("image_intro").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
+                let fulltext: String = parsed.get("image_fulltext").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
+                (intro, fulltext)
+            } else {
+                (s.to_owned(), String::new())
+            };
+            (intro, fulltext)
+        }
+        _ => (String::new(), String::new()),
+    };
     for (field, path) in [
-        ("images.image_intro", &images.image_intro),
-        ("images.image_fulltext", &images.image_fulltext),
+        ("images.image_intro", image_intro_owned.as_str()),
+        ("images.image_fulltext", image_fulltext_owned.as_str()),
     ] {
         let path = path.trim();
         if !path.is_empty() {
@@ -606,5 +615,47 @@ mod tests {
         for field in MAPPED_FIELDS {
             assert!(text.contains(&format!("{} -> {}", field.source, field.target)));
         }
+    }
+
+    #[test]
+    fn accepts_export_with_images_object_and_numeric_state() {
+        let export = r#"[
+            {"id": 1, "alias": "published-post", "title": "Published", "introtext": "Intro", "fulltext": "Full", "state": 1, "created": "2024-01-15 10:00:00",
+             "images": {"image_intro": "img1.jpg", "image_fulltext": "img2.jpg"}},
+            {"id": 2, "alias": "draft-post", "title": "Draft", "introtext": "Only intro", "state": 0}
+        ]"#;
+        let report = dry_run(export, &slugs(&[]), None).unwrap();
+        assert_eq!(report.total_rows, 2);
+        assert_eq!(report.candidates.len(), 2);
+        assert!(report.candidates[0].published);
+        assert!(!report.candidates[1].published);
+        assert_eq!(report.candidates[0].media, ["img1.jpg", "img2.jpg"]);
+        assert!(report.candidates[1].media.is_empty());
+    }
+
+    #[test]
+    fn accepts_json_encoded_images_string() {
+        let export = r#"[
+            {"id": 1, "alias": "string-images", "title": "T", "introtext": "b", "state": 1,
+             "images": "{\"image_intro\": \"img.jpg\", \"image_fulltext\": \"\"}"}
+        ]"#;
+        let report = dry_run(export, &slugs(&[]), None).unwrap();
+        assert_eq!(report.total_rows, 1);
+        assert_eq!(report.candidates.len(), 1);
+        assert!(report.candidates[0].published);
+        assert_eq!(report.candidates[0].media, ["img.jpg"]);
+    }
+
+    #[test]
+    fn accepts_export_with_images_as_plain_string_path() {
+        let export = r#"[
+            {"id": 1, "alias": "plain-path", "title": "T", "introtext": "b", "state": 0,
+             "images": {"image_intro": "images/cover.jpg", "image_fulltext": ""}}
+        ]"#;
+        let report = dry_run(export, &slugs(&[]), None).unwrap();
+        assert_eq!(report.total_rows, 1);
+        assert_eq!(report.candidates.len(), 1);
+        assert!(!report.candidates[0].published);
+        assert_eq!(report.candidates[0].media, ["images/cover.jpg"]);
     }
 }
