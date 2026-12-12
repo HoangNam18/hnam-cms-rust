@@ -23,6 +23,17 @@ fn cli(db: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[cfg(unix)]
+fn cli_in(db: &Path, dir: &Path, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .current_dir(dir)
+        .arg("-db")
+        .arg(db)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
 fn success(output: Output) {
     assert!(
         output.status.success(),
@@ -35,7 +46,20 @@ struct Server(Child);
 
 impl Server {
     fn start(db: &Path) -> (Self, String) {
-        let child = Command::new(BIN)
+        Self::start_with(db, None)
+    }
+
+    #[cfg(unix)]
+    fn start_in(db: &Path, dir: &Path) -> (Self, String) {
+        Self::start_with(db, Some(dir))
+    }
+
+    fn start_with(db: &Path, dir: Option<&Path>) -> (Self, String) {
+        let mut command = Command::new(BIN);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let child = command
             .arg("--db")
             .arg(db)
             .args(["serve", "--addr", "127.0.0.1:0"])
@@ -207,4 +231,103 @@ fn preserves_go_style_flag_values() {
         .query_row("SELECT title FROM articles", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "-slug");
+}
+
+#[cfg(unix)]
+fn assert_published(db: &Path, title: &str, body: &str) {
+    let connection = Connection::open(db).unwrap();
+    let (stored_title, stored_body, published_at): (String, String, i64) = connection
+        .query_row(
+            "SELECT title, body, published_at FROM articles WHERE slug = 'literal-path'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(stored_title, title);
+    assert_eq!(stored_body, body);
+    assert!(published_at > 0);
+}
+
+// Filenames containing "?" or ":" can only be created on Unix. SQLite
+// would otherwise treat some of these spellings as special paths
+// (":memory:", "file:...?mode=memory...") instead of regular files.
+#[cfg(unix)]
+#[test]
+fn uses_literal_regular_files_for_punctuation_and_special_sqlite_names() {
+    // An absolute path with spaces, a hash and a question mark.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("cms with spaces #1?.db");
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        success(cli(&db, &draft));
+        assert!(db.is_file());
+        success(cli(&db, &["publish", "--slug", "literal-path"]));
+        assert_published(&db, "Literal Path", "Literal path body.");
+    }
+
+    // Bare relative names must also stay regular files in the working
+    // directory, readable by later invocations of the CLI and server.
+    for name in [
+        ":memory:",
+        ":memory:?cache=shared",
+        "file:cms.db?mode=memory&cache=shared",
+        "file::memory:?cache=shared",
+        "cms.db?mode=ro",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let db = Path::new(name);
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        success(cli_in(db, tmp.path(), &draft));
+        let expected = tmp.path().join(name);
+        assert!(expected.is_file(), "{name}");
+        success(cli_in(
+            db,
+            tmp.path(),
+            &["publish", "--slug", "literal-path"],
+        ));
+        let (server, address) = Server::start_in(db, tmp.path());
+        let (headers, page) = get(&address, "/articles/literal-path");
+        assert!(headers.starts_with("http/1.1 200"), "{name}: {headers}");
+        assert!(page.contains("Literal path body."), "{name}: {page}");
+        drop(server);
+        assert_published(&expected, "Literal Path", "Literal path body.");
+    }
+
+    // An empty path must not silently create a temporary database
+    // whose contents vanish when the process exits.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        assert!(!cli_in(Path::new(""), tmp.path(), &draft).status.success());
+    }
 }
