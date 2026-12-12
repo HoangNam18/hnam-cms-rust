@@ -20,7 +20,7 @@ Open [the published article](http://127.0.0.1:8098/articles/hello). The server b
 
 ## Hand off a database from HNAM CMS for Go
 
-Rust and Go build the same version 1 SQLite schema, so Rust can serve a database created by the Go CLI. Stop the Go process before copying so no write is in flight:
+Rust and Go share the same version 1 SQLite schema, so Rust can work with a database created by the Go CLI. Stop the Go process before copying so no write is in flight, and keep the copy separate from the original:
 
 1. Stop the Go process with Ctrl+C or by sending it `SIGTERM`, then wait for it to exit.
 2. Copy the database file and leave the original untouched:
@@ -38,6 +38,6 @@ A published article from the Go CLI appears in the index and at `/articles/<slug
 cargo run --locked -- --db /path/to/cms-copy.db publish --slug draft-slug
 ```
 
-The Rust CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. Both CLIs store the schema version in `PRAGMA user_version`. Rust reads version 1, initializes a new database when `user_version` is 0, and rejects later versions.
+The Rust CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. Both CLIs store the schema version in `PRAGMA user_version`. Version 1 databases are also the migration input for later releases, so use a copy when moving a database between tools or versions.
 
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).
