@@ -233,24 +233,25 @@ fn preserves_go_style_flag_values() {
     assert_eq!(title, "-slug");
 }
 
-// The published text lives in article_revisions once the schema has
-// revisions, so read it through articles.published_revision_id instead
-// of assuming title and body are still columns of articles.
+// Published title/body live in different tables depending on the
+// schema version (articles on v1, article_revisions once revisions
+// land), so assert through the public detail page, which renders
+// both on either schema, instead of querying schema-specific
+// columns/tables that do not exist on the other base.
 #[cfg(unix)]
-fn assert_published(db: &Path, title: &str, body: &str) {
-    let connection = Connection::open(db).unwrap();
-    let (stored_title, stored_body, published_at): (String, String, i64) = connection
-        .query_row(
-            "SELECT r.title, r.body, a.published_at
-             FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
-             WHERE a.slug = 'literal-path'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(stored_title, title);
-    assert_eq!(stored_body, body);
-    assert!(published_at > 0);
+fn assert_published_via_page(db: &Path, dir: Option<&Path>, title: &str, body: &str) {
+    let (server, address) = match dir {
+        Some(dir) => Server::start_in(db, dir),
+        None => Server::start(db),
+    };
+    let (headers, page) = get(&address, "/articles/literal-path");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert!(
+        page.contains(title),
+        "title missing from detail page: {page}"
+    );
+    assert!(page.contains(body), "body missing from detail page: {page}");
+    drop(server);
 }
 
 // Filenames containing "?" or ":" can only be created on Unix. SQLite
@@ -277,7 +278,7 @@ fn uses_literal_regular_files_for_punctuation_and_special_sqlite_names() {
         success(cli(&db, &draft));
         assert!(db.is_file());
         success(cli(&db, &["publish", "--slug", "literal-path"]));
-        assert_published(&db, "Literal Path", "Literal path body.");
+        assert_published_via_page(&db, None, "Literal Path", "Literal path body.");
     }
 
     // Bare relative names must also stay regular files in the working
@@ -310,12 +311,7 @@ fn uses_literal_regular_files_for_punctuation_and_special_sqlite_names() {
             tmp.path(),
             &["publish", "--slug", "literal-path"],
         ));
-        let (server, address) = Server::start_in(db, tmp.path());
-        let (headers, page) = get(&address, "/articles/literal-path");
-        assert!(headers.starts_with("http/1.1 200"), "{name}: {headers}");
-        assert!(page.contains("Literal path body."), "{name}: {page}");
-        drop(server);
-        assert_published(&expected, "Literal Path", "Literal path body.");
+        assert_published_via_page(db, Some(tmp.path()), "Literal Path", "Literal path body.");
     }
 
     // An empty path must not silently create a temporary database
