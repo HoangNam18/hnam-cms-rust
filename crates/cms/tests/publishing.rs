@@ -6,7 +6,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rusqlite::Connection;
@@ -70,6 +70,22 @@ impl Server {
     fn logs(&self) -> Vec<String> {
         self.logs.lock().unwrap().clone()
     }
+
+    fn wait_for_log(&self, needle: &str) -> String {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let logs = self.logs();
+            if let Some(line) = logs.iter().find(|line| line.contains(needle)) {
+                return line.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {needle:?} in logs: {}",
+                logs.join("\n")
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for Server {
@@ -80,13 +96,19 @@ impl Drop for Server {
 }
 
 fn get(address: &str, path: &str) -> (String, String) {
+    request(address, path, &[])
+}
+
+fn request(address: &str, path: &str, headers: &[&str]) -> (String, String) {
     let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
+    let mut head = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for header in headers {
+        head.push_str(header);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    write!(stream, "{head}").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
@@ -244,18 +266,51 @@ fn logs_requests_without_exposing_body_or_credentials() {
     let (headers, page) = get(&address, &path);
     assert!(headers.starts_with("http/1.1 200"));
     assert!(page.contains("top secret body material"));
-    thread::sleep(Duration::from_millis(250));
-    let logs = server.logs();
-    drop(server);
-    let joined = logs.join("\n");
+    let event = server.wait_for_log("\"route\":\"/articles/{slug}\"");
     let method = "\"method\":\"GET\"";
-    let route = format!("\"route\":\"{path}\"");
-    assert!(joined.contains(method), "expected GET method in logs: {joined}");
-    assert!(joined.contains(&route), "expected route in logs: {joined}");
-    assert!(joined.contains("\"status\":200"), "expected 200 status in logs: {joined}");
-    assert!(joined.contains("\"latency\""), "expected latency in logs: {joined}");
     assert!(
-        !joined.contains("top secret body material"),
-        "article body must not appear in logs: {joined}"
+        event.contains(method),
+        "expected GET method in logs: {event}"
     );
+    assert!(
+        event.contains("\"status\":200"),
+        "expected 200 status in logs: {event}"
+    );
+    assert!(
+        event.contains("\"latency\""),
+        "expected latency in logs: {event}"
+    );
+    assert!(
+        !event.contains("top secret body material"),
+        "article body must not appear in logs: {event}"
+    );
+
+    let canary_query = "canary-query-7f3a";
+    let canary_cookie = "canary-cookie-7f3a";
+    let canary_auth = "canary-auth-7f3a";
+    let (headers, _) = request(
+        &address,
+        &format!("{path}?token={canary_query}"),
+        &[
+            &format!("Cookie: session={canary_cookie}"),
+            &format!("Authorization: Bearer {canary_auth}"),
+        ],
+    );
+    assert!(headers.starts_with("http/1.1 200"));
+    server.wait_for_log("\"route\":\"/articles/{slug}\"");
+    let (headers, _) = get(&address, "/missing");
+    assert!(headers.starts_with("http/1.1 404"));
+    let event = server.wait_for_log("\"route\":\"unmatched\"");
+    assert!(
+        event.contains("\"status\":404"),
+        "expected 404 status in logs: {event}"
+    );
+    let logs = server.logs().join("\n");
+    drop(server);
+    for canary in [canary_query, canary_cookie, canary_auth] {
+        assert!(
+            !logs.contains(canary),
+            "sensitive value {canary:?} must not appear in logs: {logs}"
+        );
+    }
 }

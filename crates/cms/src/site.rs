@@ -3,7 +3,7 @@ use std::{io, path::PathBuf, sync::Arc, time::Instant};
 use anyhow::{Context, Result};
 use axum::{
     Router,
-    extract::{Path, Request, State},
+    extract::{MatchedPath, Path, Request, State},
     http::{StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Response},
@@ -72,7 +72,11 @@ pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
 
 async fn log_requests(request: Request, next: middleware::Next) -> Response {
     let method = request.method().clone();
-    let route = request.uri().clone();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned())
+        .unwrap_or_else(|| "unmatched".to_owned());
     let start = Instant::now();
     let response = next.run(request).await;
     let latency = start.elapsed();
