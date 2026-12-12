@@ -1,4 +1,5 @@
 mod content;
+mod revisions;
 mod site;
 
 use std::{
@@ -42,6 +43,26 @@ enum Command {
     Publish {
         #[arg(long, allow_hyphen_values = true)]
         slug: String,
+        #[arg(long, requires = "version", value_parser = clap::value_parser!(i64).range(1..))]
+        revision: Option<i64>,
+        #[arg(long, requires = "revision", value_parser = clap::value_parser!(i64).range(1..))]
+        version: Option<i64>,
+    },
+    /// Save a new revision of an existing article.
+    Edit {
+        #[arg(long, allow_hyphen_values = true)]
+        slug: String,
+        #[arg(long, allow_hyphen_values = true)]
+        title: String,
+        #[arg(long, allow_hyphen_values = true)]
+        file: PathBuf,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        version: i64,
+    },
+    /// Print the local revision history for an article as JSON.
+    Revisions {
+        #[arg(long, allow_hyphen_values = true)]
+        slug: String,
     },
 }
 
@@ -55,7 +76,10 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
         };
         let name = flag.split_once('=').map_or(flag, |(name, _)| name);
         let option = name.strip_prefix("--").or_else(|| name.strip_prefix('-'));
-        if matches!(option, Some("db" | "addr" | "slug" | "title" | "file")) {
+        if matches!(
+            option,
+            Some("db" | "addr" | "slug" | "title" | "file" | "revision" | "version")
+        ) {
             *expect_value = name == flag;
             if !name.starts_with("--") {
                 return Some(format!("-{flag}").into());
@@ -84,12 +108,39 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Draft { slug, title, file } => {
             let body = read_body(&file)?;
-            content::create_draft(&content::open_for_write(&db)?, &slug, &title, &body)?;
+            content::create_draft(&mut content::open_for_write(&db)?, &slug, &title, &body)?;
             println!("Đã lưu bản nháp {slug}");
         }
-        Command::Publish { slug } => {
-            content::publish(&content::open_for_write(&db)?, &slug)?;
+        Command::Publish {
+            slug,
+            revision,
+            version,
+        } => {
+            revisions::publish(
+                &mut content::open_for_write(&db)?,
+                &slug,
+                revision.zip(version),
+            )?;
             println!("Bài viết đã xuất bản tại /articles/{slug}");
+        }
+        Command::Edit {
+            slug,
+            title,
+            file,
+            version,
+        } => {
+            let body = read_body(&file)?;
+            revisions::save_draft(
+                &mut content::open_for_write(&db)?,
+                &slug,
+                &title,
+                &body,
+                version,
+            )?;
+        }
+        Command::Revisions { slug } => {
+            let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
+            println!("{}", serde_json::to_string(&history)?);
         }
     }
     Ok(())

@@ -177,11 +177,11 @@ fn rejects_invalid_articles_and_unknown_schema_versions() {
         .query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0);
-    connection.pragma_update(None, "user_version", 2).unwrap();
+    connection.pragma_update(None, "user_version", 3).unwrap();
     let output = cli(&db, &["publish", "--slug", "good-slug"]);
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 2")
+        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 3")
     );
 }
 
@@ -204,7 +204,7 @@ fn preserves_go_style_flag_values() {
     ));
     let connection = Connection::open(&db).unwrap();
     let title: String = connection
-        .query_row("SELECT title FROM articles", [], |row| row.get(0))
+        .query_row("SELECT title FROM article_revisions", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "-slug");
 }
