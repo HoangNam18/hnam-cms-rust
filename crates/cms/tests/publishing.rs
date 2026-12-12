@@ -72,15 +72,21 @@ impl Server {
     }
 
     fn wait_for_log(&self, needle: &str) -> String {
+        self.wait_for_log_occurrence(needle, 1)
+    }
+
+    fn wait_for_log_occurrence(&self, needle: &str, occurrence: usize) -> String {
+        assert!(occurrence > 0, "occurrence must be at least 1");
         let deadline = Instant::now() + WAIT;
         loop {
             let logs = self.logs();
-            if let Some(line) = logs.iter().find(|line| line.contains(needle)) {
+            let mut matches = logs.iter().filter(|line| line.contains(needle));
+            if let Some(line) = matches.nth(occurrence - 1) {
                 return line.clone();
             }
             assert!(
                 Instant::now() < deadline,
-                "timed out waiting for {needle:?} in logs: {}",
+                "timed out waiting for occurrence {occurrence} of {needle:?} in logs: {}",
                 logs.join("\n")
             );
             thread::sleep(Duration::from_millis(20));
@@ -297,7 +303,11 @@ fn logs_requests_without_exposing_body_or_credentials() {
         ],
     );
     assert!(headers.starts_with("http/1.1 200"));
-    server.wait_for_log("\"route\":\"/articles/{slug}\"");
+    let event = server.wait_for_log_occurrence("\"route\":\"/articles/{slug}\"", 2);
+    assert!(
+        event.contains("\"status\":200"),
+        "expected 200 status in canary request log: {event}"
+    );
     let (headers, _) = get(&address, "/missing");
     assert!(headers.starts_with("http/1.1 404"));
     let event = server.wait_for_log("\"route\":\"unmatched\"");
