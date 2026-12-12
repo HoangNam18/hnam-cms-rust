@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -44,7 +45,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-pub fn create_draft(connection: &Connection, slug: &str, title: &str, body: &str) -> Result<()> {
+pub fn validate_slug(slug: &str) -> Result<()> {
     ensure!(
         slug.len() <= 120
             && slug.split('-').all(|word| {
@@ -55,15 +56,31 @@ pub fn create_draft(connection: &Connection, slug: &str, title: &str, body: &str
             }),
         "slug must have 1–120 lowercase ASCII letters or digits, with hyphens between words"
     );
+    Ok(())
+}
+
+pub fn validate_title(title: &str) -> Result<()> {
     let title = title.trim();
     ensure!(
         !title.is_empty() && title.chars().count() <= 200,
         "title must have 1–200 characters"
     );
+    Ok(())
+}
+
+pub fn validate_body(body: &str) -> Result<()> {
     ensure!(
         !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
         "body must have 1 byte–1 MiB of UTF-8 text"
     );
+    Ok(())
+}
+
+pub fn create_draft(connection: &Connection, slug: &str, title: &str, body: &str) -> Result<()> {
+    validate_slug(slug)?;
+    validate_title(title)?;
+    validate_body(body)?;
+    let title = title.trim();
     let rows = connection.execute(
         "INSERT INTO articles (slug, title, body) VALUES (?1, ?2, ?3)
          ON CONFLICT (slug) DO NOTHING",
@@ -99,6 +116,19 @@ pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
     )?;
     Ok(query
         .query_map([], summary)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Slugs already stored in the database at `path`, read without creating or
+/// modifying the file. A missing database yields an empty set.
+pub fn existing_slugs(path: &Path) -> Result<BTreeSet<String>> {
+    if !path.exists() {
+        return Ok(BTreeSet::new());
+    }
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = connection.prepare("SELECT slug FROM articles ORDER BY slug")?;
+    Ok(query
+        .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 

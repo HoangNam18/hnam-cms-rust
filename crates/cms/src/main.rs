@@ -1,4 +1,5 @@
 mod content;
+mod import;
 mod site;
 
 use std::{
@@ -43,6 +44,14 @@ enum Command {
         #[arg(long, allow_hyphen_values = true)]
         slug: String,
     },
+    /// Validate a Joomla export and report mapped fields, slug conflicts,
+    /// and missing media without writing article rows.
+    ImportDryRun {
+        #[arg(long, allow_hyphen_values = true)]
+        file: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        media_dir: Option<PathBuf>,
+    },
 }
 
 fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item = OsString> {
@@ -55,7 +64,10 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
         };
         let name = flag.split_once('=').map_or(flag, |(name, _)| name);
         let option = name.strip_prefix("--").or_else(|| name.strip_prefix('-'));
-        if matches!(option, Some("db" | "addr" | "slug" | "title" | "file")) {
+        if matches!(
+            option,
+            Some("db" | "addr" | "slug" | "title" | "file" | "media-dir")
+        ) {
             *expect_value = name == flag;
             if !name.starts_with("--") {
                 return Some(format!("-{flag}").into());
@@ -90,6 +102,15 @@ fn run(cli: Cli) -> Result<()> {
         Command::Publish { slug } => {
             content::publish(&content::open_for_write(&db)?, &slug)?;
             println!("Bài viết đã xuất bản tại /articles/{slug}");
+        }
+        Command::ImportDryRun { file, media_dir } => {
+            let export = std::fs::read_to_string(&file).context("read Joomla export file")?;
+            // Read-only on purpose: a dry run must not create the database
+            // or write article rows. A missing database means no slugs
+            // exist yet.
+            let existing = content::existing_slugs(&db)?;
+            let report = import::dry_run(&export, &existing, media_dir.as_deref())?;
+            print!("{report}");
         }
     }
     Ok(())

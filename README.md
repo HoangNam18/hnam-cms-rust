@@ -20,4 +20,11 @@ Open [the published article](http://127.0.0.1:8098/articles/hello). The server b
 
 The CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. To try an existing version 1 SQLite database from HNAM CMS for Go, stop the Go process and pass a copy of its database to `--db`.
 
+To preview importing articles from a Joomla export, run a dry run. The export is a JSON array of objects with Joomla content fields (`id`, `alias`, `title`, `introtext`, `fulltext`, `state`, `created`, and `images`). The report lists the mapped CMS fields, slug conflicts (rows repeating a slug or matching a slug already in the database), media files that are missing under `--media-dir`, and per-row validation errors. A dry run writes no article rows and does not create the database.
+
+```sh
+cargo run --locked -- --db "$demo_dir/cms.db" import-dry-run \
+  --file "$demo_dir/joomla-export.json" --media-dir "$demo_dir/media"
+```
+
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).
