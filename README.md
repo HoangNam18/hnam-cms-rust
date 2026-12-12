@@ -1,13 +1,23 @@
 # HNAM CMS for Rust
 
-An open-source Rust project for self-hosted websites. The current workspace builds a starter CLI with help and version commands.
+An early-stage CMS for self-hosted websites. The CLI creates drafts and publishes articles to a public site backed by SQLite.
 
-## Run the starter CLI
+## Quick start
 
-Install Rust 1.85 or later. From the repository root:
+Install Rust 1.85 or later and a C toolchain for bundled SQLite. From the repository root:
 
 ```sh
-cargo run --locked -- --help
+demo_dir=$(mktemp -d)
+printf 'Hello from HNAM CMS.\n' > "$demo_dir/article.txt"
+
+cargo run --locked -- --db "$demo_dir/cms.db" draft \
+  --slug hello --title 'Hello' --file "$demo_dir/article.txt"
+cargo run --locked -- --db "$demo_dir/cms.db" publish --slug hello
+cargo run --locked -- --db "$demo_dir/cms.db" serve
 ```
+
+Open [the published article](http://127.0.0.1:8098/articles/hello). The server binds to loopback by default. A new draft appears on the public site when it is published.
+
+The CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. To try an existing version 1 SQLite database from HNAM CMS for Go, stop the Go process and pass a copy of its database to `--db`.
 
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).

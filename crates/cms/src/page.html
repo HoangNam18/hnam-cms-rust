@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <style>
+    :root { color-scheme: light; font: 17px/1.65 system-ui, sans-serif; color: #172c29; background: #f8f7f2; }
+    body { max-width: 44rem; margin: 0 auto; padding: clamp(1.25rem, 6vw, 4rem); }
+    h1 { margin: 1.25rem 0; font: 700 clamp(2rem, 6vw, 3.25rem)/1.12 Georgia, serif; overflow-wrap: anywhere; }
+    a { color: #19594e; text-underline-offset: .18em; }
+    a:focus-visible { outline: 2px solid #19594e; outline-offset: 4px; }
+    header, li { border-bottom: 1px solid #cacfc5; padding: .8rem 0; }
+    ul { padding: 0; list-style: none; }
+    time { display: block; font-size: .88rem; color: #4d605b; }
+    .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  {% if article %}<header><a href="/">Tất cả bài viết</a></header>{% endif %}
+  <main>
+    {% if article %}
+    <article>
+      <h1>{{ title }}</h1>
+      <time datetime="{{ article.day }}">{{ article.date_label }}</time>
+      <p class="body">{{ body }}</p>
+    </article>
+    {% else %}
+    <h1>Bài viết</h1>
+    {% if articles %}
+    <ul>
+      {% for item in articles %}
+      <li>
+        <a href="/articles/{{ item.slug }}">{{ item.title }}</a>
+        <time datetime="{{ item.day }}">{{ item.date_label }}</time>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}<p>Chưa có bài viết được xuất bản.</p>{% endif %}
+    {% endif %}
+  </main>
+</body>
+</html>
