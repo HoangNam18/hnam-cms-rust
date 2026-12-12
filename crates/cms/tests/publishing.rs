@@ -239,13 +239,30 @@ fn draft_accepts_all_flag_dash_and_equals_forms() {
     fs::write(&file, "content").unwrap();
     let stored = |db: &Path, slug: &str, title: &str| {
         let connection = Connection::open(db).unwrap();
-        let (stored_slug, stored_title, body): (String, String, String) = connection
-            .query_row(
-                "SELECT slug, title, body FROM articles WHERE slug = ?1",
-                [slug],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
+        // Schema v2 keeps article text in revisions, so follow the draft
+        // revision pointer instead of assuming articles still has title/body.
+        let (stored_slug, stored_title, body): (String, String, String) = if version >= 2 {
+            connection
+                .query_row(
+                    "SELECT a.slug, r.title, r.body
+                     FROM articles a JOIN article_revisions r ON r.id = a.draft_revision_id
+                     WHERE a.slug = ?1",
+                    [slug],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        } else {
+            connection
+                .query_row(
+                    "SELECT slug, title, body FROM articles WHERE slug = ?1",
+                    [slug],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        };
         assert_eq!(stored_slug, slug);
         assert_eq!(stored_title, title);
         assert_eq!(body, "content");
