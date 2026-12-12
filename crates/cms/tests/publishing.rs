@@ -152,36 +152,30 @@ fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
     let db = tmp.path().join("fixture.db");
     let file = tmp.path().join("article.txt");
     fs::write(&file, "content").unwrap();
-    success(cli(
-        &db,
-        &[
-            "draft",
-            "-slug",
-            "seed",
-            "-title",
-            "Seed",
-            "-file",
-            file.to_str().unwrap(),
-        ],
-    ));
+    for slug in ["zulu", "alpha", "mike", "draft-only"] {
+        success(cli(
+            &db,
+            &[
+                "draft",
+                "-slug",
+                slug,
+                "-title",
+                &format!("Title {slug}"),
+                "-file",
+                file.to_str().unwrap(),
+            ],
+        ));
+    }
+    for slug in ["zulu", "alpha", "mike"] {
+        success(cli(&db, &["publish", "-slug", slug]));
+    }
     let timestamp = 1_700_000_000_i64;
     {
         let connection = Connection::open(&db).unwrap();
-        connection.execute("DELETE FROM articles", []).unwrap();
-        for slug in ["zulu", "alpha", "mike"] {
-            connection
-                .execute(
-                    "INSERT INTO articles (slug, title, body, published_at)
-                     VALUES (?1, ?2, 'body', ?3)",
-                    rusqlite::params![slug, format!("Title {slug}"), timestamp],
-                )
-                .unwrap();
-        }
         connection
             .execute(
-                "INSERT INTO articles (slug, title, body, published_at)
-                 VALUES ('draft-only', 'Draft only', 'body', NULL)",
-                [],
+                "UPDATE articles SET published_at = ?1 WHERE slug IN ('zulu', 'alpha', 'mike')",
+                [timestamp],
             )
             .unwrap();
     }
