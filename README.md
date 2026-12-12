@@ -51,7 +51,26 @@ ls -l cms.db
 
 Passing `--db` with an absolute path makes the database location explicit on every command, which is the safer choice when several instances run at once.
 
-The database file and its version 1 schema are created automatically when the file is missing, or when an existing file reports `user_version` 0. The parent directory must already exist. A version 1 database from HNAM CMS for Go is opened in place. Any other `user_version` is rejected. The literal string `:memory:` is treated as a normal file name, not as an in-memory database.
+The database file and its schema are created automatically when the file is missing, or when an existing file reports `user_version` 0. The parent directory must already exist. A version 1 database from HNAM CMS for Go is opened in place and automatically migrated to the latest schema. Any other `user_version` is rejected. The literal string `:memory:` is treated as a normal file name, not as an in-memory database.
+
+### Testing the migration on a copy
+
+When making changes to your database schema or testing migrations, always work on a copy of your database file first. To test migration:
+
+```sh
+cp cms.db cms.db.backup
+cargo run --locked -- --db cms.db serve ...
+```
+
+The old database will be automatically migrated on opening, and your copy remains intact for rollback.
+
+### Editorial origin for proxied deployments
+
+When deploying behind a proxy or CDN, set the `editorial_origin` environment variable or flag to specify the origin address that should be used for generating absolute URLs in published articles. This ensures links correctly resolve when the CMS is accessed through a proxy. For example:
+
+```sh
+editorial_origin=http://127.0.0.1:8098 cargo run --locked -- ...
+```
 
 ### Server address and port
 

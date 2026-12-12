@@ -37,7 +37,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match version {
         0 => transaction.execute_batch(include_str!("schema.sql"))?,
-        1 => (),
+        1 => transaction.execute_batch(include_str!("schema.sql"))?,
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     transaction.commit()?;
