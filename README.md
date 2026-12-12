@@ -18,6 +18,26 @@ cargo run --locked -- --db "$demo_dir/cms.db" serve
 
 Open [the published article](http://127.0.0.1:8098/articles/hello). The server binds to loopback by default. A new draft appears on the public site when it is published.
 
-The CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. To try an existing version 1 SQLite database from HNAM CMS for Go, stop the Go process and pass a copy of its database to `--db`.
+## Hand off a database from HNAM CMS for Go
+
+Rust and Go build the same version 1 SQLite schema, so Rust can serve a database created by the Go CLI. Stop the Go process before copying so no write is in flight:
+
+1. Stop the Go process with Ctrl+C or by sending it `SIGTERM`, then wait for it to exit.
+2. Copy the database file and leave the original untouched:
+   ```sh
+   cp /path/to/cms.db /path/to/cms-copy.db
+   ```
+3. Run the Rust CLI against the copy:
+   ```sh
+   cargo run --locked -- --db /path/to/cms-copy.db serve
+   ```
+
+A published article from the Go CLI appears in the index and at `/articles/<slug>`. A draft from the Go CLI stays hidden and returns 404 until it is published:
+
+```sh
+cargo run --locked -- --db /path/to/cms-copy.db publish --slug draft-slug
+```
+
+The Rust CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. Both CLIs store the schema version in `PRAGMA user_version`. Rust reads version 1, initializes a new database when `user_version` is 0, and rejects later versions.
 
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).
