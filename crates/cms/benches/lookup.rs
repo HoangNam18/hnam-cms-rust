@@ -6,11 +6,9 @@ use std::{
 
 use anyhow::{Context, Result};
 use hnam_cms_rust::content;
-use rusqlite::params;
 
 const SEED: u64 = 0x484e_414d;
 const BODY_BYTES: usize = 256;
-const BASE_PUBLISHED_AT: i64 = 1_700_000_000;
 const DEFAULT_ARTICLES: usize = 10_000;
 const DEFAULT_DETAIL_ITERATIONS: usize = 1_000;
 const DEFAULT_LIST_ITERATIONS: usize = 100;
@@ -55,12 +53,15 @@ fn main() -> Result<()> {
     println!(
         "config body_bytes_each={BODY_BYTES} detail_iterations={detail_iterations} list_iterations={list_iterations}"
     );
+    println!("note timings include opening a SQLite connection on each measured operation");
 
     for slug in &lookups {
         let article = content::get_published(&database, slug)?;
+        let article = article.with_context(|| format!("published fixture slug {slug} was not found"))?;
         anyhow::ensure!(
-            article.is_some(),
-            "published fixture slug {slug} was not found"
+            article.summary.slug == *slug,
+            "detail lookup returned slug {} for {slug}",
+            article.summary.slug
         );
     }
 
@@ -68,8 +69,15 @@ fn main() -> Result<()> {
     let detail = measure(detail_iterations, || {
         let slug = &lookups[cursor % lookups.len()];
         cursor += 1;
-        content::get_published(&database, slug)
-    });
+        let article = content::get_published(&database, slug)?
+            .with_context(|| format!("published fixture slug {slug} was not found during measurement"))?;
+        anyhow::ensure!(
+            article.summary.slug == *slug,
+            "detail lookup returned slug {} for {slug}",
+            article.summary.slug
+        );
+        Ok(article)
+    })?;
     print_stats("detail_lookup", lookups.len(), detail_iterations, &detail);
 
     let listing = content::list_published(&database)?;
@@ -79,7 +87,16 @@ fn main() -> Result<()> {
         listing.len(),
         fixture.published
     );
-    let list = measure(list_iterations, || content::list_published(&database));
+    let list = measure(list_iterations, || {
+        let listing = content::list_published(&database)?;
+        anyhow::ensure!(
+            listing.len() as i64 == fixture.published,
+            "listing returned {} of {} published articles during measurement",
+            listing.len(),
+            fixture.published
+        );
+        Ok(listing)
+    })?;
     print_stats(
         "list_published",
         fixture.published as usize,
@@ -100,40 +117,25 @@ fn env_usize(name: &str, default: usize) -> usize {
 
 fn build_fixture(path: &Path, articles: usize) -> Result<Fixture> {
     let mut connection = content::open_for_write(path)?;
-    let transaction = connection.transaction()?;
-    {
-        let mut insert = transaction.prepare(
-            "INSERT INTO articles (slug, title, body, published_at) VALUES (?1, ?2, ?3, ?4)",
-        )?;
-        for index in 0..articles {
-            let published_at = (index % 2 == 0).then_some(BASE_PUBLISHED_AT + index as i64);
-            insert.execute(params![
-                slug(index),
-                format!("Article {index:05}"),
-                body(index),
-                published_at
-            ])?;
+    let mut body_bytes: i64 = 0;
+    let mut published_count: i64 = 0;
+    for index in 0..articles {
+        let slug = slug(index);
+        let title = format!("Article {index:05}");
+        let body = body(index);
+        body_bytes += body.len() as i64;
+        content::create_draft(&mut connection, &slug, &title, &body)?;
+        if index % 2 == 0 {
+            content::publish(&connection, &slug)?;
+            published_count += 1;
         }
     }
-    transaction.commit()?;
-
-    let articles = connection.query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))?;
-    let published = connection.query_row(
-        "SELECT COUNT(*) FROM articles WHERE published_at IS NOT NULL",
-        [],
-        |row| row.get(0),
-    )?;
-    let body_bytes = connection.query_row(
-        "SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM articles",
-        [],
-        |row| row.get(0),
-    )?;
     drop(connection);
 
     Ok(Fixture {
-        articles,
-        published,
-        drafts: articles - published,
+        articles: articles as i64,
+        published: published_count,
+        drafts: articles as i64 - published_count,
         body_bytes,
         database_bytes: fs::metadata(path)?.len(),
     })
@@ -166,20 +168,20 @@ fn lookup_slugs(articles: usize) -> Vec<String> {
         .collect()
 }
 
-fn measure<R, F>(iterations: usize, mut operation: F) -> Stats
+fn measure<T, F>(iterations: usize, mut operation: F) -> Result<Stats>
 where
-    F: FnMut() -> R,
+    F: FnMut() -> Result<T>,
 {
     for _ in 0..(iterations / 10).max(1) {
-        std::hint::black_box(operation());
+        std::hint::black_box(operation()?);
     }
     let mut samples = Vec::with_capacity(iterations);
     for _ in 0..iterations {
         let started = Instant::now();
-        std::hint::black_box(operation());
+        std::hint::black_box(operation()?);
         samples.push(started.elapsed());
     }
-    stats(samples)
+    Ok(stats(samples))
 }
 
 fn stats(mut samples: Vec<Duration>) -> Stats {
