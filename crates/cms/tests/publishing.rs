@@ -69,18 +69,38 @@ impl Drop for Server {
     }
 }
 
-fn get(address: &str, path: &str) -> (String, String) {
+fn request(address: &str, method: &str, path: &str) -> (String, String) {
     let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
     (headers.to_ascii_lowercase(), body.to_owned())
+}
+
+fn get(address: &str, path: &str) -> (String, String) {
+    request(address, "GET", path)
+}
+
+fn head(address: &str, path: &str) -> (String, String) {
+    request(address, "HEAD", path)
+}
+
+fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}: ");
+    headers
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::trim)
+}
+
+fn status_line(headers: &str) -> &str {
+    headers.lines().next().unwrap()
 }
 
 #[test]
@@ -144,6 +164,72 @@ fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
     assert!(headers.contains("x-content-type-options: nosniff"));
     assert!(page.contains("Dòng đầu &amp; &lt;dòng sau&gt;."));
     assert!(page.contains("datetime=\"2023-11-14\""));
+}
+
+#[test]
+fn head_matches_get_status_and_cache_headers_with_empty_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "Content for HEAD checks.").unwrap();
+    let (_server, address) = Server::start(&db);
+    for (slug, title) in [
+        ("head-published", "Published for HEAD"),
+        ("head-draft", "Draft for HEAD"),
+    ] {
+        success(cli(
+            &db,
+            &[
+                "draft",
+                "-slug",
+                slug,
+                "-title",
+                title,
+                "-file",
+                file.to_str().unwrap(),
+            ],
+        ));
+    }
+    success(cli(&db, &["publish", "--slug", "head-published"]));
+
+    // (path, expected status, expected Cache-Control)
+    for (path, status, cache_control) in [
+        ("/", "http/1.1 200", "no-cache"),
+        ("/articles/head-published", "http/1.1 200", "no-cache"),
+        ("/articles/head-draft", "http/1.1 404", "no-store"),
+    ] {
+        let (get_headers, get_body) = get(&address, path);
+        let (head_headers, head_body) = head(&address, path);
+        assert!(
+            status_line(&get_headers).starts_with(status),
+            "GET {path}: {}",
+            status_line(&get_headers)
+        );
+        assert_eq!(
+            status_line(&head_headers),
+            status_line(&get_headers),
+            "HEAD {path}"
+        );
+        assert_eq!(
+            header_value(&head_headers, "cache-control"),
+            Some(cache_control),
+            "HEAD {path}"
+        );
+        assert_eq!(
+            header_value(&head_headers, "cache-control"),
+            header_value(&get_headers, "cache-control"),
+            "HEAD {path}"
+        );
+        for name in ["content-type", "content-length", "x-content-type-options"] {
+            assert_eq!(
+                header_value(&head_headers, name),
+                header_value(&get_headers, name),
+                "HEAD {path} header {name}"
+            );
+        }
+        assert!(!get_body.is_empty(), "GET {path} should have a body");
+        assert!(head_body.is_empty(), "HEAD {path} should have no body");
+    }
 }
 
 #[test]
