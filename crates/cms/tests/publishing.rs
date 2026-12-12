@@ -186,6 +186,171 @@ fn rejects_invalid_articles_and_unknown_schema_versions() {
 }
 
 #[test]
+fn translations_share_identity_without_sharing_content_publication_or_drafts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let vi_file = tmp.path().join("vi.txt");
+    let en_file = tmp.path().join("en.txt");
+    let fr_file = tmp.path().join("fr.txt");
+    fs::write(&vi_file, "Nội dung tiếng Việt riêng.").unwrap();
+    fs::write(&en_file, "Independent English body.").unwrap();
+    fs::write(&fr_file, "Secret French draft body.").unwrap();
+    let vi_file = vi_file.to_str().unwrap();
+    let en_file = en_file.to_str().unwrap();
+    let fr_file = fr_file.to_str().unwrap();
+
+    let vi_draft = [
+        "draft",
+        "--slug",
+        "hello",
+        "--title",
+        "Xin chào riêng",
+        "--file",
+        vi_file,
+        "--language",
+        "vi",
+        "--translation-id",
+        "hello",
+    ];
+    let en_draft = [
+        "draft",
+        "--slug",
+        "hello-en",
+        "--title",
+        "Published English",
+        "--file",
+        en_file,
+        "--language",
+        "en",
+        "--translation-id",
+        "hello",
+    ];
+    let fr_draft = [
+        "draft",
+        "--slug",
+        "hello-fr",
+        "--title",
+        "Secret French draft",
+        "--file",
+        fr_file,
+        "--language",
+        "fr",
+        "--translation-id",
+        "hello",
+    ];
+
+    success(cli(&db, &vi_draft));
+    success(cli(&db, &en_draft));
+    success(cli(&db, &fr_draft));
+    assert!(
+        !cli(
+            &db,
+            &[
+                "draft",
+                "--slug",
+                "hello-en-copy",
+                "--title",
+                "Copy",
+                "--file",
+                en_file,
+                "--language",
+                "en",
+                "--translation-id",
+                "hello",
+            ],
+        )
+        .status
+        .success()
+    );
+    let connection = Connection::open(&db).unwrap();
+    let groups: i64 = connection
+        .query_row(
+            "SELECT COUNT(DISTINCT translation_id) FROM articles",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(groups, 1);
+    let articles: i64 = connection
+        .query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(articles, 3);
+    drop(connection);
+
+    let (server, address) = Server::start(&db);
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "en"])
+            .status
+            .success()
+    );
+    let (headers, page) = get(&address, "/articles/hello-en");
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(!page.contains("Independent English body."));
+
+    success(cli(&db, &["publish", "--slug", "hello-en"]));
+    let output = cli(&db, &["counterpart", "--slug", "hello", "--language", "en"]);
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/hello-en"));
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "fr"])
+            .status
+            .success()
+    );
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "vi"])
+            .status
+            .success()
+    );
+
+    let (headers, page) = get(&address, "/articles/hello/translations/en");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(page.contains("Independent English body."));
+    assert!(!page.contains("Nội dung tiếng Việt riêng."));
+    assert!(!page.contains("Secret French draft"));
+    assert!(!page.contains("hello-fr"));
+    let (headers, page) = get(&address, "/articles/hello-en/translations/fr");
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(!page.contains("Secret French draft"));
+    let (_, page) = get(&address, "/articles/hello-en");
+    assert!(!page.contains("hello-fr"));
+    assert!(!page.contains("Secret French draft"));
+    let (headers, _) = get(&address, "/articles/hello");
+    assert!(headers.starts_with("http/1.1 404"));
+
+    success(cli(&db, &["publish", "--slug", "hello"]));
+    let output = cli(
+        &db,
+        &["counterpart", "--slug", "hello-en", "--language", "vi"],
+    );
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/hello"));
+    let (_, page) = get(&address, "/articles/hello-en");
+    assert!(page.contains("href=\"/articles/hello\""));
+    assert!(page.contains("hreflang=\"vi\""));
+    assert!(!page.contains("hello-fr"));
+    assert!(!page.contains("Secret French draft"));
+
+    let connection = Connection::open(&db).unwrap();
+    let independently_published: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE translation_id = 'hello' AND published_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(independently_published, 2);
+    let contents_are_independent: i64 = connection
+        .query_row(
+            "SELECT COUNT(DISTINCT body) FROM articles WHERE translation_id = 'hello'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(contents_are_independent, 3);
+    drop(server);
+}
+
+#[test]
 fn preserves_go_style_flag_values() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");

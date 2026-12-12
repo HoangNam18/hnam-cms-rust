@@ -20,10 +20,19 @@
   {% if article %}<header><a href="/">Tất cả bài viết</a></header>{% endif %}
   <main>
     {% if article %}
-    <article>
+    <article lang="{{ article.language }}">
       <h1>{{ title }}</h1>
       <time datetime="{{ article.day }}">{{ article.date_label }}</time>
       <p class="body">{{ body }}</p>
+      {% if translations %}
+      <nav class="translations" aria-label="Translations">
+        <ul>
+        {% for item in translations %}
+          <li><a href="/articles/{{ item.slug }}" hreflang="{{ item.language }}">{{ item.language }}</a></li>
+        {% endfor %}
+        </ul>
+      </nav>
+      {% endif %}
     </article>
     {% else %}
     <h1>Bài viết</h1>

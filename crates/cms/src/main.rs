@@ -37,11 +37,22 @@ enum Command {
         title: String,
         #[arg(long, allow_hyphen_values = true)]
         file: PathBuf,
+        #[arg(long, allow_hyphen_values = true, default_value = content::DEFAULT_LANGUAGE)]
+        language: String,
+        #[arg(long, allow_hyphen_values = true)]
+        translation_id: Option<String>,
     },
     /// Publish an article by slug.
     Publish {
         #[arg(long, allow_hyphen_values = true)]
         slug: String,
+    },
+    /// Find a published counterpart by language.
+    Counterpart {
+        #[arg(long, allow_hyphen_values = true)]
+        slug: String,
+        #[arg(long, allow_hyphen_values = true)]
+        language: String,
     },
 }
 
@@ -55,7 +66,10 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
         };
         let name = flag.split_once('=').map_or(flag, |(name, _)| name);
         let option = name.strip_prefix("--").or_else(|| name.strip_prefix('-'));
-        if matches!(option, Some("db" | "addr" | "slug" | "title" | "file")) {
+        if matches!(
+            option,
+            Some("db" | "addr" | "slug" | "title" | "file" | "language" | "translation-id")
+        ) {
             *expect_value = name == flag;
             if !name.starts_with("--") {
                 return Some(format!("-{flag}").into());
@@ -82,14 +96,41 @@ fn run(cli: Cli) -> Result<()> {
             drop(content::open_for_write(&db)?);
             tokio::runtime::Runtime::new()?.block_on(site::serve(db, &addr))?;
         }
-        Command::Draft { slug, title, file } => {
+        Command::Draft {
+            slug,
+            title,
+            file,
+            language,
+            translation_id,
+        } => {
             let body = read_body(&file)?;
-            content::create_draft(&content::open_for_write(&db)?, &slug, &title, &body)?;
+            let connection = content::open_for_write(&db)?;
+            if translation_id.is_none() && language == content::DEFAULT_LANGUAGE {
+                content::create_draft(&connection, &slug, &title, &body)?;
+            } else {
+                content::create_draft_with_translation(
+                    &connection,
+                    &slug,
+                    &title,
+                    &body,
+                    &language,
+                    translation_id.as_deref(),
+                )?;
+            }
             println!("Đã lưu bản nháp {slug}");
         }
         Command::Publish { slug } => {
             content::publish(&content::open_for_write(&db)?, &slug)?;
             println!("Bài viết đã xuất bản tại /articles/{slug}");
+        }
+        Command::Counterpart { slug, language } => {
+            drop(content::open_for_write(&db)?);
+            let article = content::find_counterpart(&db, &slug, &language)?
+                .with_context(|| format!("no published counterpart in language {language}"))?;
+            println!(
+                "Bài viết đã xuất bản tại /articles/{}",
+                article.summary.slug
+            );
         }
     }
     Ok(())
