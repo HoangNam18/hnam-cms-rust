@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Columns2,
   Eye,
   EyeOff,
   FileText,
@@ -26,6 +27,7 @@ import {
 import type { User, Listing, History, Revision, State } from './content'
 import { language, t, date, states } from './i18n'
 import Writer from './Writer.vue'
+import Comparison from './Comparison.vue'
 import Landscape from './Landscape.vue'
 
 const user = ref<User>()
@@ -53,6 +55,7 @@ const history = ref<History>(),
 const draft = computed(() =>
   history.value?.revisions.find((r) => r.id === history.value!.draft_revision_id),
 )
+const comparing = ref(false)
 const preview = ref<HTMLDialogElement>(),
   selected = ref<Revision>(),
   html = ref('')
@@ -83,6 +86,7 @@ function clearPreview() {
   selected.value = undefined
 }
 function clearArticle() {
+  comparing.value = false
   history.value = undefined
   slug.value = title.value = html.value = ''
   selected.value = undefined
@@ -526,22 +530,33 @@ function publish() {
               )
             }}</small>
           </div>
-          <div class="sheet versions" v-if="history">
+          <div class="sheet" v-if="history">
             <h2><Versions />{{ t('Lịch sử chỉnh sửa', 'Revision history') }}</h2>
             <button
-              v-for="rev in history.revisions"
-              :key="rev.id"
+              v-if="history.revisions.length > 1"
+              class="normal compare-button"
               :disabled="busy"
-              @click="run(() => review(rev))"
+              @click="comparing = true"
             >
-              <Clock3 /><span
-                >#{{ rev.id }} · {{ rev.author ?? t('Không rõ', 'Unknown')
-                }}<small>{{ date(rev.created_at) }}</small></span
-              ><Eye />
+              <Columns2 />{{ t('So sánh phiên bản', 'Compare revisions') }}
             </button>
+            <div class="versions">
+              <button
+                v-for="rev in history.revisions"
+                :key="rev.id"
+                :disabled="busy"
+                @click="run(() => review(rev))"
+              >
+                <Clock3 /><span
+                  >#{{ rev.id }} · {{ rev.author ?? t('Không rõ', 'Unknown')
+                  }}<small>{{ date(rev.created_at) }}</small></span
+                ><Eye />
+              </button>
+            </div>
           </div>
         </aside>
       </div>
+      <Comparison v-if="comparing && history" :history="history" @close="comparing = false" />
       <dialog
         ref="preview"
         class="preview"
