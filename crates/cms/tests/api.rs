@@ -127,7 +127,7 @@ fn lists_only_published_articles_in_a_stable_order() {
     }
 
     let (_server, address) = Server::start(&db);
-    let (headers, body) = get(&address, "/api/v1/articles");
+    let (headers, body) = get(&address, "/api/v1/public/articles");
     assert!(headers.starts_with("http/1.1 200"));
     assert!(headers.contains("content-type: application/json"));
     assert!(headers.contains("cache-control: no-cache"));
@@ -151,7 +151,7 @@ fn serves_published_articles_and_returns_404_for_drafts() {
     publish(&db, "published");
 
     let (_server, address) = Server::start(&db);
-    let (headers, body) = get(&address, "/api/v1/articles/published");
+    let (headers, body) = get(&address, "/api/v1/public/articles/published");
     assert!(headers.starts_with("http/1.1 200"));
     assert!(headers.contains("content-type: application/json"));
     assert!(headers.contains("cache-control: no-cache"));
@@ -162,7 +162,57 @@ fn serves_published_articles_and_returns_404_for_drafts() {
     assert!(article["published_at"].as_i64().unwrap() > 0);
 
     for slug in ["hidden", "unknown"] {
-        let (headers, body) = get(&address, &format!("/api/v1/articles/{slug}"));
+        let (headers, body) = get(&address, &format!("/api/v1/public/articles/{slug}"));
+        assert!(headers.starts_with("http/1.1 404"));
+        assert!(headers.contains("content-type: application/json"));
+        assert!(headers.contains("cache-control: no-store"));
+        let error: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(error["error"], "article not found");
+    }
+}
+
+#[test]
+fn public_api_serves_only_published_content_under_the_public_namespace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    draft(&db, "published-old", "Old", "Old body");
+    draft(&db, "draft-new", "New", "New draft body");
+    publish(&db, "published-old");
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute(
+                "UPDATE articles SET published_at = 1700000000
+                 WHERE slug = 'published-old'",
+                [],
+            )
+            .unwrap();
+    }
+
+    let (_server, address) = Server::start(&db);
+    let (headers, body) = get(&address, "/api/v1/public/articles");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(headers.contains("content-type: application/json"));
+    let articles: Value = serde_json::from_str(&body).unwrap();
+    let articles = articles.as_array().unwrap();
+    let slugs: Vec<&str> = articles
+        .iter()
+        .map(|article| article["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(slugs, ["published-old"]);
+    assert_eq!(articles[0]["title"], "Old");
+    assert_eq!(articles[0]["published_at"], 1_700_000_000);
+
+    let (headers, body) = get(&address, "/api/v1/public/articles/published-old");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(headers.contains("cache-control: no-cache"));
+    let article: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(article["slug"], "published-old");
+    assert_eq!(article["title"], "Old");
+    assert_eq!(article["body"], "Old body");
+
+    for slug in ["draft-new", "unknown"] {
+        let (headers, body) = get(&address, &format!("/api/v1/public/articles/{slug}"));
         assert!(headers.starts_with("http/1.1 404"));
         assert!(headers.contains("content-type: application/json"));
         assert!(headers.contains("cache-control: no-store"));

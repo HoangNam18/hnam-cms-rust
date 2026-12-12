@@ -92,8 +92,8 @@ pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
     let app = Router::new()
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
-        .route("/api/v1/articles", get(api_index))
-        .route("/api/v1/articles/{slug}", get(api_article))
+        .route("/api/v1/public/articles", get(public_api_index))
+        .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .with_state(Arc::new(Site { db, templates }));
     let listener = TcpListener::bind(addr)
         .await
@@ -161,7 +161,7 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
     }
 }
 
-async fn api_index(State(site): State<Arc<Site>>) -> Response {
+async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
     let db = site.db.clone();
     match spawn_blocking(move || content::list_published(&db)).await {
         Ok(Ok(articles)) => {
@@ -173,7 +173,7 @@ async fn api_index(State(site): State<Arc<Site>>) -> Response {
     }
 }
 
-async fn api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
+async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
     let db = site.db.clone();
     match spawn_blocking(move || content::get_published(&db, &slug)).await {
         Ok(Ok(Some(article))) => (
