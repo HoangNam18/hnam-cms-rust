@@ -23,6 +23,17 @@ fn cli(db: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[cfg(unix)]
+fn cli_in(db: &Path, dir: &Path, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .current_dir(dir)
+        .arg("-db")
+        .arg(db)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
 fn success(output: Output) {
     assert!(
         output.status.success(),
@@ -35,7 +46,20 @@ struct Server(Child);
 
 impl Server {
     fn start(db: &Path) -> (Self, String) {
-        let child = Command::new(BIN)
+        Self::start_with(db, None)
+    }
+
+    #[cfg(unix)]
+    fn start_in(db: &Path, dir: &Path) -> (Self, String) {
+        Self::start_with(db, Some(dir))
+    }
+
+    fn start_with(db: &Path, dir: Option<&Path>) -> (Self, String) {
+        let mut command = Command::new(BIN);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let child = command
             .arg("--db")
             .arg(db)
             .args(["serve", "--addr", "127.0.0.1:0"])
@@ -265,4 +289,104 @@ fn preserves_go_style_flag_values() {
         .query_row("SELECT title FROM articles", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "-slug");
+}
+
+// Published title/body live in different tables depending on the
+// schema version (articles on v1, article_revisions once revisions
+// land), so assert through the public detail page, which renders
+// both on either schema, instead of querying schema-specific
+// columns/tables that do not exist on the other base.
+#[cfg(unix)]
+fn assert_published_via_page(db: &Path, dir: Option<&Path>, title: &str, body: &str) {
+    let (server, address) = match dir {
+        Some(dir) => Server::start_in(db, dir),
+        None => Server::start(db),
+    };
+    let (headers, page) = get(&address, "/articles/literal-path");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert!(
+        page.contains(title),
+        "title missing from detail page: {page}"
+    );
+    assert!(page.contains(body), "body missing from detail page: {page}");
+    drop(server);
+}
+
+// Filenames containing "?" or ":" can only be created on Unix. SQLite
+// would otherwise treat some of these spellings as special paths
+// (":memory:", "file:...?mode=memory...") instead of regular files.
+#[cfg(unix)]
+#[test]
+fn uses_literal_regular_files_for_punctuation_and_special_sqlite_names() {
+    // An absolute path with spaces, a hash and a question mark.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("cms with spaces #1?.db");
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        success(cli(&db, &draft));
+        assert!(db.is_file());
+        success(cli(&db, &["publish", "--slug", "literal-path"]));
+        assert_published_via_page(&db, None, "Literal Path", "Literal path body.");
+    }
+
+    // Bare relative names must also stay regular files in the working
+    // directory, readable by later invocations of the CLI and server.
+    for name in [
+        ":memory:",
+        ":memory:?cache=shared",
+        "file:cms.db?mode=memory&cache=shared",
+        "file::memory:?cache=shared",
+        "cms.db?mode=ro",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let db = Path::new(name);
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        success(cli_in(db, tmp.path(), &draft));
+        let expected = tmp.path().join(name);
+        assert!(expected.is_file(), "{name}");
+        success(cli_in(
+            db,
+            tmp.path(),
+            &["publish", "--slug", "literal-path"],
+        ));
+        assert_published_via_page(db, Some(tmp.path()), "Literal Path", "Literal path body.");
+    }
+
+    // An empty path must not silently create a temporary database
+    // whose contents vanish when the process exits.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        assert!(!cli_in(Path::new(""), tmp.path(), &draft).status.success());
+    }
 }
