@@ -23,6 +23,17 @@ fn cli(db: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[cfg(unix)]
+fn cli_in(db: &Path, dir: &Path, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .current_dir(dir)
+        .arg("-db")
+        .arg(db)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
 fn success(output: Output) {
     assert!(
         output.status.success(),
@@ -50,18 +61,23 @@ struct Server(Child);
 
 impl Server {
     fn start(db: &Path) -> (Self, String) {
-        Self::start_with_args(vec![
-            "--db".to_owned(),
-            db.to_str().unwrap().to_owned(),
-            "serve".to_owned(),
-            "--addr".to_owned(),
-            "127.0.0.1:0".to_owned(),
-        ])
+        Self::start_with(db, None)
     }
 
-    fn start_with_args(args: Vec<String>) -> (Self, String) {
-        let child = Command::new(BIN)
-            .args(&args)
+    #[cfg(unix)]
+    fn start_in(db: &Path, dir: &Path) -> (Self, String) {
+        Self::start_with(db, Some(dir))
+    }
+
+    fn start_with(db: &Path, dir: Option<&Path>) -> (Self, String) {
+        let mut command = Command::new(BIN);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let child = command
+            .arg("--db")
+            .arg(db)
+            .args(["serve", "--addr", "127.0.0.1:0"])
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -106,130 +122,104 @@ fn get(address: &str, path: &str) -> (String, String) {
     (headers.to_ascii_lowercase(), body.to_owned())
 }
 
-#[test]
-fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = tmp.path().join("cms with spaces #1.db");
-    let file = tmp.path().join("article.txt");
-    fs::write(&file, "Dòng đầu & <dòng sau>.").unwrap();
-    let draft = [
-        "draft",
-        "-slug",
-        "bai-viet-dau-tien",
-        "-title",
-        "Bài tiếng Việt",
-        "-file",
-        file.to_str().unwrap(),
-    ];
-    let path = "/articles/bai-viet-dau-tien";
-    let (server, address) = Server::start(&db);
-    success(cli(&db, &draft));
-    assert!(!cli(&db, &draft).status.success());
-    assert!(!cli(&db, &["publish", "--slug", "unknown"]).status.success());
-    let (headers, index) = get(&address, "/");
-    assert!(headers.starts_with("http/1.1 200"));
-    assert!(!index.contains("Bài tiếng Việt"));
-    let (headers, page) = get(&address, path);
-    assert!(headers.starts_with("http/1.1 404"));
-    assert!(headers.contains("cache-control: no-store"));
-    assert!(!page.contains("Bài tiếng Việt"));
+// Published title/body live in different tables depending on the
+// schema version (articles on v1, article_revisions once revisions
+// land), so assert through the public detail page, which renders
+// both on either schema, instead of querying schema-specific
+// columns/tables that do not exist on the other base.
+#[cfg(unix)]
+fn assert_published_via_page(db: &Path, dir: Option<&Path>, title: &str, body: &str) {
+    let (server, address) = match dir {
+        Some(dir) => Server::start_in(db, dir),
+        None => Server::start(db),
+    };
+    let (headers, page) = get(&address, "/articles/literal-path");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert!(
+        page.contains(title),
+        "title missing from detail page: {page}"
+    );
+    assert!(page.contains(body), "body missing from detail page: {page}");
+    drop(server);
+}
 
-    success(cli(&db, &["publish", "--slug", "bai-viet-dau-tien"]));
-    let (_, index) = get(&address, "/");
-    assert!(index.contains(path) && index.contains("Bài tiếng Việt"));
+// Filenames containing "?" or ":" can only be created on Unix. SQLite
+// would otherwise treat some of these spellings as special paths
+// (":memory:", "file:...?mode=memory...") instead of regular files.
+#[cfg(unix)]
+#[test]
+fn uses_literal_regular_files_for_punctuation_and_special_sqlite_names() {
+    // An absolute path with spaces, a hash and a question mark.
     {
-        let connection = Connection::open(&db).unwrap();
-        let published: i64 = connection
-            .query_row(
-                "SELECT published_at FROM articles WHERE slug = 'bai-viet-dau-tien'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(published > 0);
-        let fixed_timestamp = 1_700_000_000_i64;
-        connection
-            .execute("UPDATE articles SET published_at = ?1", [fixed_timestamp])
-            .unwrap();
-        success(cli(&db, &["publish", "--slug", "bai-viet-dau-tien"]));
-        let republished: i64 = connection
-            .query_row("SELECT published_at FROM articles", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(republished, fixed_timestamp);
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("cms with spaces #1?.db");
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        success(cli(&db, &draft));
+        assert!(db.is_file());
+        success(cli(&db, &["publish", "--slug", "literal-path"]));
+        assert_published_via_page(&db, None, "Literal Path", "Literal path body.");
     }
 
-    drop(server);
-    let (_restarted, address) = Server::start(&db);
-    let (headers, page) = get(&address, path);
-    assert!(headers.starts_with("http/1.1 200"));
-    assert!(headers.contains("cache-control: no-cache"));
-    assert!(headers.contains("content-type: text/html; charset=utf-8"));
-    assert!(headers.contains("x-content-type-options: nosniff"));
-    assert!(page.contains("Dòng đầu &amp; &lt;dòng sau&gt;."));
-    assert!(page.contains("datetime=\"2023-11-14\""));
-}
-
-#[test]
-fn rejects_invalid_articles_and_unknown_schema_versions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = tmp.path().join("cms.db");
-    let file = tmp.path().join("article.txt");
-    fs::write(&file, "content").unwrap();
-    let save = |slug, title| {
-        cli(
-            &db,
-            &[
-                "draft",
-                "--slug",
-                slug,
-                "--title",
-                title,
-                "--file",
-                file.to_str().unwrap(),
-            ],
-        )
-    };
-    assert!(!save("a--b", "Title").status.success());
-    assert!(!save("good-slug", "   ").status.success());
-    fs::write(&file, [0xff]).unwrap();
-    assert!(!save("good-slug", "Title").status.success());
-    fs::write(&file, vec![b'x'; (1 << 20) + 1]).unwrap();
-    assert!(!save("good-slug", "Title").status.success());
-    let connection = Connection::open(&db).unwrap();
-    let count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(count, 0);
-    connection.pragma_update(None, "user_version", 2).unwrap();
-    let output = cli(&db, &["publish", "--slug", "good-slug"]);
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 2")
-    );
-}
-
-#[test]
-fn preserves_go_style_flag_values() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = tmp.path().join("cms.db");
-    let file = tmp.path().join("article.txt");
-    fs::write(&file, "content").unwrap();
-    success(cli(
-        &db,
-        &[
+    // Bare relative names must also stay regular files in the working
+    // directory, readable by later invocations of the CLI and server.
+    for name in [
+        ":memory:",
+        ":memory:?cache=shared",
+        "file:cms.db?mode=memory&cache=shared",
+        "file::memory:?cache=shared",
+        "cms.db?mode=ro",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let db = Path::new(name);
+        let draft = [
             "draft",
-            "-slug=flag-values",
-            "-title",
-            "-slug",
-            "-file",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
             file.to_str().unwrap(),
-        ],
-    ));
-    let connection = Connection::open(&db).unwrap();
-    let title: String = connection
-        .query_row("SELECT title FROM articles", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(title, "-slug");
+        ];
+        success(cli_in(db, tmp.path(), &draft));
+        let expected = tmp.path().join(name);
+        assert!(expected.is_file(), "{name}");
+        success(cli_in(
+            db,
+            tmp.path(),
+            &["publish", "--slug", "literal-path"],
+        ));
+        assert_published_via_page(db, Some(tmp.path()), "Literal Path", "Literal path body.");
+    }
+
+    // An empty path must not silently create a temporary database
+    // whose contents vanish when the process exits.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("article.txt");
+        fs::write(&file, "Literal path body.").unwrap();
+        let draft = [
+            "draft",
+            "--slug",
+            "literal-path",
+            "--title",
+            "Literal Path",
+            "--file",
+            file.to_str().unwrap(),
+        ];
+        assert!(!cli_in(Path::new(""), tmp.path(), &draft).status.success());
+    }
 }
 
 #[test]
@@ -371,4 +361,252 @@ fn serve_accepts_all_addr_flag_dash_and_equals_forms() {
         assert!(headers.starts_with("http/1.1 200"), "{headers}");
         drop(server);
     }
+}
+
+#[test]
+fn concurrent_first_open_initializes_once_for_two_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let versions = |path: &Path| {
+        let db =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let user: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let schema: i64 = db
+            .pragma_query_value(None, "schema_version", |row| row.get(0))
+            .unwrap();
+        assert!(user > 0 && schema > 0);
+        (user, schema)
+    };
+
+    // Use a single cold start as the reference across schema upgrades.
+    let control = tmp.path().join("single.db");
+    drop(Server::start(&control));
+    let expected = versions(&control);
+    eprintln!(
+        "single initialization user_version={} schema_version={}",
+        expected.0, expected.1
+    );
+
+    let db = tmp.path().join("shared.db");
+    let gate = std::sync::Barrier::new(2);
+    let start = || {
+        gate.wait();
+        Server::start(&db)
+    };
+    let (first, second) = thread::scope(|scope| {
+        let first = scope.spawn(start);
+        let second = start();
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(versions(&db), expected);
+    for (_, address) in [&first, &second] {
+        let (headers, _) = get(address, "/");
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    }
+
+    let file = tmp.path().join("body.txt");
+    fs::write(&file, "Visible from both servers").unwrap();
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "--slug",
+            "shared",
+            "--title",
+            "Shared",
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    success(cli(&db, &["publish", "--slug", "shared"]));
+    for (_, address) in [&first, &second] {
+        let (headers, body) = get(address, "/articles/shared");
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+        assert!(body.contains("Visible from both servers"));
+    }
+}
+
+#[test]
+fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms with spaces #1.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "Dòng đầu & <dòng sau>.").unwrap();
+    let draft = [
+        "draft",
+        "-slug",
+        "bai-viet-dau-tien",
+        "-title",
+        "Bài tiếng Việt",
+        "-file",
+        file.to_str().unwrap(),
+    ];
+    let path = "/articles/bai-viet-dau-tien";
+    let (server, address) = Server::start(&db);
+    success(cli(&db, &draft));
+    assert!(!cli(&db, &draft).status.success());
+    assert!(!cli(&db, &["publish", "--slug", "unknown"]).status.success());
+    let (headers, index) = get(&address, "/");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(!index.contains("Bài tiếng Việt"));
+    let (headers, page) = get(&address, path);
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(headers.contains("cache-control: no-store"));
+    assert!(!page.contains("Bài tiếng Việt"));
+
+    success(cli(&db, &["publish", "--slug", "bai-viet-dau-tien"]));
+    let (_, index) = get(&address, "/");
+    assert!(index.contains(path) && index.contains("Bài tiếng Việt"));
+    {
+        let connection = Connection::open(&db).unwrap();
+        let published: i64 = connection
+            .query_row(
+                "SELECT published_at FROM articles WHERE slug = 'bai-viet-dau-tien'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(published > 0);
+        let fixed_timestamp = 1_700_000_000_i64;
+        connection
+            .execute("UPDATE articles SET published_at = ?1", [fixed_timestamp])
+            .unwrap();
+        success(cli(&db, &["publish", "--slug", "bai-viet-dau-tien"]));
+        let republished: i64 = connection
+            .query_row("SELECT published_at FROM articles", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(republished, fixed_timestamp);
+    }
+
+    drop(server);
+    let (_restarted, address) = Server::start(&db);
+    let (headers, page) = get(&address, path);
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(headers.contains("cache-control: no-cache"));
+    assert!(headers.contains("content-type: text/html; charset=utf-8"));
+    assert!(headers.contains("x-content-type-options: nosniff"));
+    assert!(page.contains("Dòng đầu &amp; &lt;dòng sau&gt;."));
+    assert!(page.contains("datetime=\"2023-11-14\""));
+}
+
+#[test]
+fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("fixture.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    for slug in ["zulu", "alpha", "mike"] {
+        success(cli(
+            &db,
+            &[
+                "draft",
+                "-slug",
+                slug,
+                "-title",
+                &format!("Title {slug}"),
+                "-file",
+                file.to_str().unwrap(),
+            ],
+        ));
+    }
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "-slug",
+            "draft-only",
+            "-title",
+            "Private headline",
+            "-file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    for slug in ["zulu", "alpha", "mike"] {
+        success(cli(&db, &["publish", "-slug", slug]));
+    }
+    let timestamp = 1_700_000_000_i64;
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute(
+                "UPDATE articles SET published_at = ?1 WHERE slug IN ('zulu', 'alpha', 'mike')",
+                [timestamp],
+            )
+            .unwrap();
+    }
+
+    let (server, address) = Server::start(&db);
+    let (headers, index) = get(&address, "/");
+    assert!(headers.starts_with("http/1.1 200"));
+    let alpha = index.find("/articles/alpha").expect(&index);
+    let mike = index.find("/articles/mike").expect(&index);
+    let zulu = index.find("/articles/zulu").expect(&index);
+    assert!(alpha < mike && mike < zulu, "{index}");
+    assert!(!index.contains("/articles/draft-only"));
+    assert!(!index.contains("Private headline"));
+    drop(server);
+}
+
+#[test]
+fn rejects_invalid_articles_and_unknown_schema_versions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    let save = |slug, title| {
+        cli(
+            &db,
+            &[
+                "draft",
+                "--slug",
+                slug,
+                "--title",
+                title,
+                "--file",
+                file.to_str().unwrap(),
+            ],
+        )
+    };
+    assert!(!save("a--b", "Title").status.success());
+    assert!(!save("good-slug", "   ").status.success());
+    fs::write(&file, [0xff]).unwrap();
+    assert!(!save("good-slug", "Title").status.success());
+    fs::write(&file, vec![b'x'; (1 << 20) + 1]).unwrap();
+    assert!(!save("good-slug", "Title").status.success());
+    let connection = Connection::open(&db).unwrap();
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    connection.pragma_update(None, "user_version", 2).unwrap();
+    let output = cli(&db, &["publish", "--slug", "good-slug"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 2")
+    );
+}
+
+#[test]
+fn preserves_go_style_flag_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "-slug=flag-values",
+            "-title",
+            "-slug",
+            "-file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    let connection = Connection::open(&db).unwrap();
+    let title: String = connection
+        .query_row("SELECT title FROM articles", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "-slug");
 }
