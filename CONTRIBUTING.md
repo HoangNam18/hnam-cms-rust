@@ -12,7 +12,7 @@ cargo test --workspace --locked
 
 ## Admin interface
 
-The Vue, TypeScript and Tiptap sources are in `adminui/src`. The Go and Rust repositories ship the same UI source, lockfile, browser tests and compiled assets. Keep those files in sync when changing the interface. The compiled files are checked in so building the server alone does not require Node.js. Bundle notices are available at `/admin/licenses.txt`.
+The React, TypeScript and Tiptap sources are in `adminui/src`. The Go and Rust repositories ship the same UI source, lockfile, browser tests and compiled assets. Keep those files in sync when changing the interface. The compiled files are checked in so building the server alone does not require Node.js. Bundle notices are available at `/admin/licenses.txt`.
 
 Use Node.js 22.12 or newer for frontend work. From the repository root, run the following commands. Rebuild the executable after changing the assets.
 
