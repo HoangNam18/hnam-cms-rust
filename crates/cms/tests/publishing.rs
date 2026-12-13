@@ -147,6 +147,64 @@ fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
 }
 
 #[test]
+fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("fixture.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    for slug in ["zulu", "alpha", "mike"] {
+        success(cli(
+            &db,
+            &[
+                "draft",
+                "-slug",
+                slug,
+                "-title",
+                &format!("Title {slug}"),
+                "-file",
+                file.to_str().unwrap(),
+            ],
+        ));
+    }
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "-slug",
+            "draft-only",
+            "-title",
+            "Private headline",
+            "-file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    for slug in ["zulu", "alpha", "mike"] {
+        success(cli(&db, &["publish", "-slug", slug]));
+    }
+    let timestamp = 1_700_000_000_i64;
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute(
+                "UPDATE articles SET published_at = ?1 WHERE slug IN ('zulu', 'alpha', 'mike')",
+                [timestamp],
+            )
+            .unwrap();
+    }
+
+    let (server, address) = Server::start(&db);
+    let (headers, index) = get(&address, "/");
+    assert!(headers.starts_with("http/1.1 200"));
+    let alpha = index.find("/articles/alpha").expect(&index);
+    let mike = index.find("/articles/mike").expect(&index);
+    let zulu = index.find("/articles/zulu").expect(&index);
+    assert!(alpha < mike && mike < zulu, "{index}");
+    assert!(!index.contains("/articles/draft-only"));
+    assert!(!index.contains("Private headline"));
+    drop(server);
+}
+
+#[test]
 fn rejects_invalid_articles_and_unknown_schema_versions() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
