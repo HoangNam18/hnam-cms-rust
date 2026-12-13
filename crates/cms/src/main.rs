@@ -85,11 +85,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Draft { slug, title, file } => {
             let body = read_body(&file)?;
             content::create_draft(&content::open_for_write(&db)?, &slug, &title, &body)?;
-            println!("Đã lưu bản nháp {slug}");
+            println!("Saved draft {slug}");
         }
         Command::Publish { slug } => {
             content::publish(&content::open_for_write(&db)?, &slug)?;
-            println!("Bài viết đã xuất bản tại /articles/{slug}");
+            println!("Published article at /articles/{slug}");
         }
     }
     Ok(())
