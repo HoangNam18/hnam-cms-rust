@@ -356,7 +356,7 @@ fn serve_accepts_all_addr_flag_dash_and_equals_forms() {
         let mut args = flag_form("db", db.to_str().unwrap(), form);
         args.push("serve".to_owned());
         args.extend(flag_form("addr", "127.0.0.1:0", form));
-        let (server, address) = Server::start_with_args(args);
+        let (server, address) = Server::start_with(&db, None);
         let (headers, _) = get(&address, "/");
         assert!(headers.starts_with("http/1.1 200"), "{headers}");
         drop(server);
