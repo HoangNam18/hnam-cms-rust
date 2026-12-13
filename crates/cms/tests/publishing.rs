@@ -588,6 +588,39 @@ fn rejects_invalid_articles_and_unknown_schema_versions() {
 }
 
 #[test]
+fn reads_go_version_one_database_copy_without_exposing_its_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let go_db = tmp.path().join("go-cms.db");
+    Connection::open(&go_db)
+        .unwrap()
+        .execute_batch(include_str!("fixtures/go_cli_v1.sql"))
+        .unwrap();
+    let copy = tmp.path().join("rust-cms.db");
+    fs::copy(&go_db, &copy).unwrap();
+
+    let (_server, address) = Server::start(&copy);
+    let (headers, index) = get(&address, "/");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(index.contains("/articles/go-published"));
+    assert!(!index.contains("Nháp từ Go"));
+
+    let (headers, page) = get(&address, "/articles/go-published");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(page.contains("Bài từ Go"));
+    assert!(page.contains("Bài đã xuất bản từ Go."));
+
+    let (headers, page) = get(&address, "/articles/go-draft");
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(headers.contains("cache-control: no-store"));
+    assert!(!page.contains("Nháp từ Go"));
+
+    success(cli(&copy, &["publish", "--slug", "go-draft"]));
+    let (_, index) = get(&address, "/");
+    assert!(index.contains("/articles/go-draft"));
+    assert!(index.contains("Nháp từ Go"));
+}
+
+#[test]
 fn preserves_go_style_flag_values() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
