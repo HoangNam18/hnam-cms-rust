@@ -51,6 +51,8 @@ pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
     let app = Router::new()
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
+        .route("/healthz", get(liveness))
+        .route("/readyz", get(readiness))
         .with_state(Arc::new(Site { db, templates }));
     let listener = TcpListener::bind(addr)
         .await
@@ -116,6 +118,30 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
     }
+}
+
+async fn liveness() -> Response {
+    health_response(StatusCode::OK, "ok\n")
+}
+
+async fn readiness(State(site): State<Arc<Site>>) -> Response {
+    let db = site.db.clone();
+    match spawn_blocking(move || content::check_readiness(&db)).await {
+        Ok(Ok(())) => health_response(StatusCode::OK, "ready\n"),
+        _ => health_response(StatusCode::SERVICE_UNAVAILABLE, "not ready\n"),
+    }
+}
+
+fn health_response(status: StatusCode, body: &'static str) -> Response {
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 fn render(site: &Site, data: minijinja::Value) -> Response {
