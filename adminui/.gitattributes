@@ -1,0 +1,3 @@
+dist/** linguist-generated=true
+# The generated hard-break serializer includes two literal spaces before a newline.
+dist/app.js whitespace=-blank-at-eol
