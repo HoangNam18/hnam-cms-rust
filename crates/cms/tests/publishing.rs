@@ -229,12 +229,17 @@ fn draft_accepts_all_flag_dash_and_equals_forms() {
     fs::write(&file, "content").unwrap();
     let stored = |db: &Path, slug: &str, title: &str| {
         let connection = Connection::open(db).unwrap();
-        let version: i64 = connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
+        let has_revisions: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                  WHERE type = 'table' AND name = 'article_revisions')",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
-        // Schema v2 keeps article text in revisions, so follow the draft
-        // revision pointer instead of assuming articles still has title/body.
-        let (stored_slug, stored_title, body): (String, String, String) = if version >= 2 {
+        // Only the revisions schema keeps article text in revisions; the
+        // translation writer keeps title/body on articles even at v3.
+        let (stored_slug, stored_title, body): (String, String, String) = if has_revisions {
             connection
                 .query_row(
                     "SELECT a.slug, r.title, r.body
