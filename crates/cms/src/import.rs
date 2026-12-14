@@ -409,14 +409,31 @@ fn media_references(images: Option<&serde_json::Value>) -> Vec<(&'static str, St
     let mut references = Vec::new();
     let (image_intro_owned, image_fulltext_owned) = match images {
         serde_json::Value::Object(obj) => {
-            let intro: String = obj.get("image_intro").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
-            let fulltext: String = obj.get("image_fulltext").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
+            let intro: String = obj
+                .get("image_intro")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_owned())
+                .unwrap_or_default();
+            let fulltext: String = obj
+                .get("image_fulltext")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_owned())
+                .unwrap_or_default();
             (intro, fulltext)
         }
         serde_json::Value::String(s) => {
-            let (intro, fulltext) = if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(s) {
-                let intro: String = parsed.get("image_intro").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
-                let fulltext: String = parsed.get("image_fulltext").and_then(|v| v.as_str()).map(|s| s.to_owned()).unwrap_or_default();
+            let (intro, fulltext) = if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(s)
+            {
+                let intro: String = parsed
+                    .get("image_intro")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_owned())
+                    .unwrap_or_default();
+                let fulltext: String = parsed
+                    .get("image_fulltext")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_owned())
+                    .unwrap_or_default();
                 (intro, fulltext)
             } else {
                 (s.to_owned(), String::new())
