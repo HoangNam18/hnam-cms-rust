@@ -302,6 +302,72 @@ test('mobile editing, formatting, exact preview and safe public rendering', asyn
   }
 })
 
+test('compare saved revisions without editing or publishing', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['editor'])
+  const api = url + '/api/v1/articles'
+  const path = api + '/ven-song'
+  const headers = { Origin: url }
+  const history = async () => (await page.request.get(path)).json()
+  const compare = button(page, 'So sánh phiên bản')
+  const dialog = page.getByRole('dialog', { name: 'So sánh phiên bản' })
+  try {
+    await login(page, url, 'editor')
+    const original = ['Chiều bên sông', 'Lối cũ qua vườn.', 'Thuyền vừa cập bến.', 'Bản tin', 'Hẹn gặp lại.']
+    const next = ['Chiều bên sông', 'Thuyền vừa cập bến.', 'Bản tin', 'Hẹn gặp vào thứ bảy.', 'Bến mở cửa lúc 8 giờ.']
+    const oldTitle = 'Ven sông'
+    const newTitle = 'Một chiều ven sông'
+    const data = { slug: 'ven-song', title: oldTitle, body: original.join('\n') }
+    expect((await page.request.post(api, { headers, data })).status()).toBe(201)
+    await open(page, oldTitle)
+    await check(compare).toHaveCount(0)
+    const blocks = next.map((text) => ({
+      kind: 'paragraph',
+      runs: [{ text, bold: text === 'Bản tin', href: text === 'Bản tin' ? 'https://example.org/news' : '' }],
+    }))
+    const rich = { title: newTitle, body: next.join('\n'), blocks }
+    for (const version of [1, 2]) {
+      expect((await page.request.put(path + '/draft', { headers, data: { ...rich, version } })).status()).toBe(204)
+    }
+    const before = await history()
+    const [latest, middle, first] = before.revisions
+    await open(page, newTitle)
+    await title(page).fill('Tiêu đề chưa lưu')
+    await compare.click()
+    await check(dialog.getByText('Hai phiên bản có cùng nội dung.')).toBeVisible()
+    const from = dialog.getByLabel('Từ phiên bản')
+    const to = dialog.getByLabel('Đến phiên bản')
+    await check(from).toHaveValue(String(middle.id))
+    await check(to).toHaveValue(String(latest.id))
+    await from.selectOption(String(first.id))
+    await check(dialog.locator('.removed')).toContainText('Lối cũ qua vườn.')
+    await check(dialog.locator('.added')).toContainText('Bến mở cửa lúc 8 giờ.')
+    await check(dialog.locator('.changed').first()).toContainText(oldTitle)
+    await check(dialog.locator('.changed').last()).toContainText('Hẹn gặp vào thứ bảy.')
+    await check(dialog.getByText('Định dạng')).toBeVisible()
+    await check(dialog.locator('.link-text')).toContainText('https://example.org/news')
+    await check(dialog.locator('a')).toHaveCount(0)
+    await check(dialog.getByText('Thuyền vừa cập bến.')).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('compare.png') })
+    await dialog.getByRole('checkbox').check()
+    await check(dialog.getByText('Thuyền vừa cập bến.')).toHaveCount(2)
+    await button(page, 'Đảo thứ tự').click()
+    await check(dialog.locator('.added')).toContainText('Lối cũ qua vườn.')
+    await check(dialog.locator('.removed')).toContainText('Bến mở cửa lúc 8 giờ.')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await dialog.getByRole('checkbox').uncheck()
+    await check(dialog.getByRole('button', { name: 'Đóng' })).toBeInViewport()
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await page.screenshot({ path: info.outputPath('compare-mobile.png') })
+    await page.keyboard.press('Escape')
+    await check(dialog).toHaveCount(0)
+    await check(title(page)).toHaveValue('Tiêu đề chưa lưu')
+    expect(await history()).toEqual(before)
+    expect((await page.request.get(url + '/articles/ven-song')).status()).toBe(404)
+  } finally {
+    await stop()
+  }
+})
+
 test('restore history as a new draft without changing the live article', async ({ page, request }, info) => {
   const { url, stop } = await start(info, ['editor', 'publisher'])
   const api = url + '/api/v1/articles'

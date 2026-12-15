@@ -58,6 +58,12 @@ To create or edit rich text, send `blocks` alongside a plain `body`. Each block 
 
 The admin interface offers a reload when a save or publication is stale. Copy unsaved edits before reloading. The confirmation sends the exact revision ID and version from the reviewed draft. To reuse an earlier revision, open its preview and choose **Restore as draft**. The editor submits the original title, body and blocks with the current lock version to the draft endpoint. This creates a revision under the signed-in account and leaves the published revision unchanged. Save pending edits first. If another user has saved a newer draft, reload it before deciding whether to restore.
 
+## Comparing saved revisions
+
+Open **Compare revisions** in the history panel. Choose two saved revisions or swap their order. By default the draft is compared with the published revision when they differ, otherwise with its predecessor. The comparison highlights title, paragraph, formatting and link changes. Unsaved edits are excluded. This view does not write to the server.
+
+For an article with more than 1,000 blocks or plain-text lines, both versions appear as full text to bound the cost of matching paragraphs.
+
 ## Database compatibility
 
 Back up existing SQLite data and try the upgraded executable on a copy first. Schema v4 adds the author and structured content to each new web revision. Existing accounts, sessions, publication records and plain text remain readable. Older revisions and local CLI writes have no attributed account. Restore the original backup before running an older executable.
