@@ -113,25 +113,25 @@ ls -l cms.db
 
 Passing `--db` with an absolute path makes the database location explicit on every command, which is the safer choice when several instances run at once.
 
-The database file and its schema are created automatically when the file is missing, or when an existing file reports `user_version` 0. The parent directory must already exist. A version 1 database from HNAM CMS for Go is opened in place and automatically migrated to the latest schema. Any other `user_version` is rejected. The literal string `:memory:` is treated as a normal file name, not as an in-memory database.
+The database file and its schema are created automatically when the file is missing, or when an existing file reports `user_version` 0. The parent directory must already exist. SQLite versions 1 through 3 migrate to the current schema when opened for writing. Schema version 4 opens directly. Use a backup copy when moving a database between versions. The literal string `:memory:` is treated as a normal file name, not as an in-memory database.
 
 ### Testing the migration on a copy
 
 When making changes to your database schema or testing migrations, always work on a copy of your database file first. To test migration:
 
 ```sh
-cp cms.db cms.db.backup
-cargo run --locked -- --db cms.db serve ...
+cp cms.db cms-copy.db
+cargo run --locked -- --db cms-copy.db serve
 ```
 
-The old database will be automatically migrated on opening, and your copy remains intact for rollback.
+The CMS migrates the copy on opening and leaves the original available for rollback.
 
 ### Editorial origin for proxied deployments
 
-When deploying behind a proxy or CDN, set the `editorial_origin` environment variable or flag to specify the origin address that should be used for generating absolute URLs in published articles. This ensures links correctly resolve when the CMS is accessed through a proxy. For example:
+When serving the editor behind an HTTPS reverse proxy, pass the browser-facing origin to `serve --origin`. The server uses it to validate editorial requests and secure session cookies. For example:
 
 ```sh
-editorial_origin=http://127.0.0.1:8098 cargo run --locked -- ...
+cargo run --locked -- serve --origin https://cms.example.org
 ```
 
 ### Server address and port
@@ -163,5 +163,23 @@ cargo run --locked -- --db /tmp/hnam-b/cms.db serve --addr 127.0.0.1:8099
 ```
 
 The first instance uses the database `/tmp/hnam-a/cms.db` and serves http://127.0.0.1:8098. The second uses `/tmp/hnam-b/cms.db` and serves http://127.0.0.1:8099. Drafts and published articles created with `--db /tmp/hnam-a/cms.db` do not appear on the second site, and vice versa. Stop each server with Ctrl-C.
+
+## Edit in a browser
+
+Create an account with the [editorial guide](docs/editorial-api.md) using the same database as the server. Open [the editor](http://127.0.0.1:8098/admin/) and sign in. The executable includes the web interface and serves it locally.
+
+Editors can write and preview saved revisions. Publishers and Administrators can confirm publication after reviewing a preview. Saving an edit leaves the current public page in place until the new revision is published. Use the language control to switch between Vietnamese and English.
+
+## Edit a draft without changing the public article
+
+The local `revisions -slug hello` command returns the current `lock_version`, the draft and published revision IDs, and the saved revisions. Pass that lock version to `edit -slug hello -title 'Updated title' -file article.txt -version VERSION`. Saving creates a new draft revision. Use `revisions` again to review it and then `publish -slug hello -revision ID -version VERSION` to publish that exact draft.
+
+The CLI also accepts `publish -slug hello` to publish the current draft. Use the explicit ID and version when a review must apply to a specific revision. Repeating the same successful publication keeps its original timestamp and event record.
+
+## Upgrade an existing SQLite database
+
+Stop the CMS and any other writers, then make a consistent SQLite backup. Start the upgraded binary using a copy first. The first command that opens the database migrates it to the current schema in one transaction. Check the public site and local revision history on the copy before using it as the active database. To go back to an older binary, stop the upgraded process and restore the pre-upgrade backup.
+
+See the [editorial API guide](docs/editorial-api.md) for local account creation, login and Editor/Publisher permissions.
 
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).
