@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -13,7 +13,10 @@ use minijinja::{Environment, context};
 use serde::Serialize;
 use tokio::{net::TcpListener, task::spawn_blocking};
 
-use crate::content::{self, ArticleSummary};
+use crate::{
+    content::{self, ArticleSummary},
+    editorial,
+};
 
 const PAGE: &str = "page.html";
 
@@ -86,22 +89,59 @@ struct ApiError {
     error: &'static str,
 }
 
-pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
+pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
     let app = Router::new()
+        .route("/admin", get(shell))
+        .route("/admin/", get(shell))
+        .route(
+            "/admin/app.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../../adminui/dist/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/admin/app.css",
+            get(|| async {
+                asset(
+                    "text/css; charset=utf-8",
+                    include_str!("../../../adminui/dist/app.css"),
+                )
+            }),
+        )
+        .route(
+            "/admin/licenses.txt",
+            get(|| async {
+                asset(
+                    "text/plain; charset=utf-8",
+                    include_str!("../../../adminui/dist/licenses.txt"),
+                )
+            }),
+        )
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
-        .with_state(Arc::new(Site { db, templates }));
+        .with_state(Arc::new(Site {
+            db: db.clone(),
+            templates,
+        }));
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
-    eprintln!("Serving CMS at http://{}", listener.local_addr()?);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let address = listener.local_addr()?;
+    let app = app.merge(crate::admin::routes(db, address, origin)?);
+    eprintln!("Serving CMS at http://{address}");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 
@@ -140,12 +180,15 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
 async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
     let db = site.db.clone();
     match spawn_blocking(move || content::get_published(&db, &slug)).await {
-        Ok(Ok(Some(article))) => match Summary::try_from(article.summary) {
-            Ok(summary) => render(
+        Ok(Ok(Some(article))) => match (
+            Summary::try_from(article.summary),
+            editorial::decode(article.blocks),
+        ) {
+            (Ok(summary), Ok(blocks)) => render(
                 &site,
-                context! {title => &summary.title, article => &summary, body => article.body},
+                context! {title => &summary.title, article => &summary, body => article.body, blocks},
             ),
-            Err(error) => server_error(error),
+            (Err(error), _) | (_, Err(error)) => server_error(error),
         },
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
@@ -235,4 +278,26 @@ fn server_error(error: impl std::fmt::Display) -> Response {
         "Không thể tải trang.\n",
     )
         .into_response()
+}
+
+fn asset(media: &'static str, data: &'static str) -> Response {
+    ([(header::CONTENT_TYPE,media),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
+      (header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'")], data).into_response()
+}
+
+async fn shell() -> Response {
+    asset(
+        "text/html; charset=utf-8",
+        include_str!("../../../adminui/dist/index.html"),
+    )
+}
+
+pub fn preview(article: editorial::Preview) -> Response {
+    let mut templates = Environment::new();
+    let data = context! {title=>article.title,body=>article.body,blocks=>article.blocks,article=>true,preview=>true};
+    match templates.add_template(PAGE,include_str!("page.html"))
+      .and_then(|()| templates.get_template(PAGE)?.render(data)) {
+        Ok(html)=>([(header::CONTENT_SECURITY_POLICY.as_str(),"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox"),("x-robots-tag","noindex")],Html(html)).into_response(),
+        Err(error)=>server_error(error),
+    }
 }
