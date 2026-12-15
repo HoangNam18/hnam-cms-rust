@@ -15,7 +15,7 @@ Replace `CMS` with the executable for this repository. Start `CMS -db cms.db ser
 
 Mutations require an `Origin` header matching the configured origin. Local loopback serving accepts the corresponding loopback or localhost origin by default. For browsers connecting through an HTTPS reverse proxy, pass `serve -origin https://cms.example.com` using the actual browser origin. Omit the trailing slash. The proxy must terminate TLS.
 
-Successful login sets an HttpOnly, SameSite=Strict cookie scoped to the API for up to 12 hours. An HTTPS origin adds the Secure flag. Login attempts are limited to five per source IP per minute per server process. Behind a reverse proxy, the source address is the proxy connection. API responses containing session or draft data use `Cache-Control: no-store`.
+Successful login sets an HttpOnly, SameSite=Strict cookie scoped to the API for up to 12 hours. An HTTPS origin adds the Secure flag. Each server process allows five failed or pending sign-ins per source IP in a one-minute window. A successful sign-in releases only its own slot. A full window returns 429 with `Retry-After: 60`. A busy password verifier returns 429 with `Retry-After: 1` without consuming an attempt. Behind a reverse proxy, clients share the proxy connection address. Forwarded headers do not change this address. API responses containing session or draft data use `Cache-Control: no-store`.
 
 Editor, Publisher and Administrator can create, read and edit shared drafts. Only Publisher and Administrator can publish through HTTP. The local publication CLI runs with the operator's filesystem privileges.
 
