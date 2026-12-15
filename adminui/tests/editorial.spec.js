@@ -302,6 +302,102 @@ test('mobile editing, formatting, exact preview and safe public rendering', asyn
   }
 })
 
+test('restore history as a new draft without changing the live article', async ({ page, request }, info) => {
+  const { url, stop } = await start(info, ['editor', 'publisher'])
+  const api = url + '/api/v1/articles'
+  const article = api + '/ben-song'
+  const headers = { Origin: url }
+  const history = async () => (await page.request.get(article)).json()
+  const restore = button(page, 'Khôi phục thành nháp')
+  const previous = page.locator('.versions button').last()
+  const live = async () => {
+    const response = await request.get(url + '/articles/ben-song')
+    expect(response.status()).toBe(200)
+    const text = await response.text()
+    expect(text).toContain('Bến sông hôm nay')
+    expect(text).not.toContain('Mùa nước nổi')
+  }
+  try {
+    await login(page, url, 'publisher')
+    const data = {
+      slug: 'ben-song',
+      title: 'Bến sông',
+      body: 'Mùa nước nổi\nBản tin cũ',
+      blocks: [
+        { kind: 'heading', runs: [{ text: 'Mùa nước nổi' }] },
+        { kind: 'paragraph', runs: [{ text: 'Bản tin cũ', bold: true, href: 'https://example.org/' }] },
+      ],
+    }
+    expect((await page.request.post(api, { headers, data })).status()).toBe(201)
+    const first = (await history()).revisions[0]
+    const update = (version, title) =>
+      page.request.put(article + '/draft', { headers, data: { title, body: 'Bản tin mới', version } })
+    expect((await update(1, 'Bến sông hôm nay')).status()).toBe(204)
+    const current = await history()
+    expect((await page.request.post(article + '/publish', {
+      headers,
+      data: { revision: current.draft_revision_id, version: current.lock_version },
+    })).status()).toBe(204)
+    await live()
+    await button(page, 'Đăng xuất').click()
+    await login(page, url, 'editor')
+    await page.locator('.story').click()
+    await previous.click()
+    await check(preview(page).locator('article h2')).toHaveText('Mùa nước nổi')
+    await check(restore).toBeEnabled()
+    await check(button(page, 'Xác nhận xuất bản')).toHaveCount(0)
+    await shot(page, info, 'restore')
+    // Another writer saves between viewing the revision and attempting the restore.
+    expect((await update(current.lock_version, 'Bến sông ngày mai')).status()).toBe(204)
+    await restore.click()
+    await check(page.getByRole('alert')).toContainText('Bài đã thay đổi')
+    await button(page, 'Tải bản mới').click()
+    await check(title(page)).toHaveValue('Bến sông ngày mai')
+    await title(page).fill('Ghi chú chưa lưu')
+    await previous.click()
+    await check(restore).toBeDisabled()
+    await button(page, 'Đóng').click()
+    await check(title(page)).toHaveValue('Ghi chú chưa lưu')
+    await save(page)
+    const before = await history()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await previous.click()
+    await check(restore).toBeInViewport({ ratio: 1 })
+    await check(preview(page).locator('article h2')).toHaveText('Mùa nước nổi')
+    await page.screenshot({ path: info.outputPath('restore-mobile.png') })
+    await restore.click()
+    await check(page.getByRole('status')).toContainText('Đã tạo bản nháp từ #' + first.id)
+    await check(title(page)).toHaveValue(first.title)
+    await check(body(page).locator('h2')).toHaveText('Mùa nước nổi')
+    await check(body(page).locator('a')).toHaveAttribute('href', 'https://example.org/')
+    const after = await history()
+    expect(after.lock_version).toBe(before.lock_version + 1)
+    expect(after.published_revision_id).toBe(current.draft_revision_id)
+    expect(after.revisions.slice(1)).toEqual(before.revisions)
+    const restored = after.revisions[0]
+    expect(restored.id).toBe(after.draft_revision_id)
+    expect(restored.id).not.toBe(first.id)
+    expect(restored).toMatchObject({ title: first.title, body: first.body, blocks: first.blocks, author: 'editor' })
+    await live()
+    await page.locator('.versions button').first().click()
+    await check(preview(page).locator('article h2')).toHaveText('Mùa nước nổi')
+    await check(restore).toHaveCount(0)
+    await button(page, 'Đóng').click()
+    await button(page, 'EN').click()
+    const plain = before.revisions.find((rev) => rev.title === 'Bến sông ngày mai')
+    await page.locator('.versions button').filter({ hasText: '#' + plain.id + ' ·' }).click()
+    await button(page, 'Restore as draft').click()
+    await check(page.getByRole('status')).toHaveText('Draft created from #' + plain.id)
+    const last = await history()
+    expect(last.revisions[0]).toMatchObject({ title: plain.title, body: plain.body, blocks: null })
+    expect(last.revisions.slice(1)).toEqual(after.revisions)
+    expect(last.published_revision_id).toBe(current.draft_revision_id)
+    await live()
+  } finally {
+    await stop()
+  }
+})
+
 test('article list, status filters, literal search and pagination', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {

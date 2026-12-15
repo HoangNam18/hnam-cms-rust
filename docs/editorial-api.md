@@ -56,7 +56,7 @@ To create or edit rich text, send `blocks` alongside a plain `body`. Each block 
 }
 ```
 
-The admin interface offers a reload when a save or publication is stale. Copy unsaved edits before reloading. The confirmation sends the exact revision ID and version from the reviewed draft. Earlier revisions are available for preview only.
+The admin interface offers a reload when a save or publication is stale. Copy unsaved edits before reloading. The confirmation sends the exact revision ID and version from the reviewed draft. To reuse an earlier revision, open its preview and choose **Restore as draft**. The editor submits the original title, body and blocks with the current lock version to the draft endpoint. This creates a revision under the signed-in account and leaves the published revision unchanged. Save pending edits first. If another user has saved a newer draft, reload it before deciding whether to restore.
 
 ## Database compatibility
 
