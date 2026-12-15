@@ -202,7 +202,8 @@ mod tests {
         let mut password_bytes = [0u8; 16];
         getrandom::fill(&mut password_bytes).unwrap();
         let password = hex::encode(password_bytes);
-        let missing = login(&mut db, "missing", &password, "")
+        let password = password.as_str();
+        let missing = login(&mut db, "missing", password, "")
             .err()
             .expect("unknown account must be rejected");
         assert!(matches!(
@@ -211,8 +212,8 @@ mod tests {
         ));
         create_user(&db, "staff", "editor", password.as_bytes()).unwrap();
         create_user(&db, "reviewer", "publisher", password.as_bytes()).unwrap();
-        let (_, editor) = login(&mut db, "staff", &password, "").unwrap();
-        let (publisher, token) = login(&mut db, "reviewer", &password, "").unwrap();
+        let (_, editor) = login(&mut db, "staff", password, "").unwrap();
+        let (publisher, token) = login(&mut db, "reviewer", password, "").unwrap();
         content::create_draft(&mut db, "demo", "Demo", "First draft").unwrap();
         let target = db
             .query_row(
