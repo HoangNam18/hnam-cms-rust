@@ -138,17 +138,18 @@ pub fn login(
             },
         )
         .optional()?;
-    let (salt, expected) = account
-        .as_ref()
-        .map_or((&[0u8; 16][..], &[0u8; 32][..]), |(_, salt, hash)| {
-            (salt.as_slice(), hash.as_slice())
-        });
-    let calculated = password_hash(password.as_bytes(), salt)?;
+    let Some((user, salt, expected)) = account else {
+        // Keep the password hashing cost for unknown or disabled accounts.
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).map_err(anyhow::Error::msg)?;
+        password_hash(password.as_bytes(), &salt)?;
+        return Err(ClientError::Unauthorized.into());
+    };
+    let calculated = password_hash(password.as_bytes(), &salt)?;
     ensure!(
-        bool::from(calculated.as_slice().ct_eq(expected)),
+        bool::from(calculated.as_slice().ct_eq(&expected)),
         ClientError::Unauthorized
     );
-    let (user, ..) = account.ok_or(ClientError::Unauthorized)?;
 
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).map_err(anyhow::Error::msg)?;
@@ -198,11 +199,20 @@ mod tests {
     fn authorizes_publication_and_credits_the_current_publisher() {
         let tmp = tempfile::tempdir().unwrap();
         let mut db = content::open_for_write(&tmp.path().join("cms.db")).unwrap();
-        let password = "sample password for tests";
+        let mut password_bytes = [0u8; 16];
+        getrandom::fill(&mut password_bytes).unwrap();
+        let password = hex::encode(password_bytes);
+        let missing = login(&mut db, "missing", &password, "")
+            .err()
+            .expect("unknown account must be rejected");
+        assert!(matches!(
+            missing.downcast_ref::<ClientError>(),
+            Some(ClientError::Unauthorized)
+        ));
         create_user(&db, "staff", "editor", password.as_bytes()).unwrap();
         create_user(&db, "reviewer", "publisher", password.as_bytes()).unwrap();
-        let (_, editor) = login(&mut db, "staff", password, "").unwrap();
-        let (publisher, token) = login(&mut db, "reviewer", password, "").unwrap();
+        let (_, editor) = login(&mut db, "staff", &password, "").unwrap();
+        let (publisher, token) = login(&mut db, "reviewer", &password, "").unwrap();
         content::create_draft(&mut db, "demo", "Demo", "First draft").unwrap();
         let target = db
             .query_row(
