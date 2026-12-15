@@ -10,7 +10,7 @@ use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
     body::to_bytes,
-    extract::{ConnectInfo, MatchedPath, Path, Request, State},
+    extract::{ConnectInfo, MatchedPath, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,7 +23,9 @@ use tokio::{sync::Semaphore, task::spawn_blocking};
 
 use crate::{
     auth::{self, ClientError},
-    content, revisions,
+    content,
+    editorial::{self, Metadata},
+    revisions, site,
 };
 
 struct Attempt {
@@ -31,12 +33,15 @@ struct Attempt {
     count: u8,
 }
 
+#[derive(Default)]
+struct LoginAttempts(Mutex<HashMap<IpAddr, Attempt>>);
+
 struct Admin {
     db: PathBuf,
     origins: Vec<String>,
     secure: bool,
     slots: Arc<Semaphore>,
-    attempts: Mutex<HashMap<IpAddr, Attempt>>,
+    attempts: LoginAttempts,
 }
 
 fn loopback(host: &str) -> bool {
@@ -79,13 +84,14 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         origins,
         secure,
         slots: Arc::new(Semaphore::new(2)),
-        attempts: Mutex::new(HashMap::new()),
+        attempts: LoginAttempts::default(),
     });
     Ok(Router::new()
         .route("/api/v1/auth/login", post(dispatch))
         .route("/api/v1/auth/logout", post(dispatch))
         .route("/api/v1/auth/me", get(dispatch))
-        .route("/api/v1/articles", post(dispatch))
+        .route("/api/v1/articles", get(dispatch).post(dispatch))
+        .route("/api/v1/articles/{slug}/preview/{id}", get(dispatch))
         .route("/api/v1/articles/{slug}", get(dispatch))
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
@@ -143,31 +149,47 @@ fn with_cookie(mut response: Response, token: &str, age: i64, secure: bool) -> R
     response
 }
 
-fn reserve_attempt(admin: &Admin, host: IpAddr, now: Instant) -> bool {
-    let Ok(mut attempts) = admin.attempts.lock() else {
-        return false;
-    };
-    if attempts.len() >= 4096 {
-        attempts.retain(|_, attempt| now < attempt.expires);
-        if attempts.len() >= 4096 && !attempts.contains_key(&host) {
-            return false;
+impl LoginAttempts {
+    // Count pending checks so concurrent failures share the same limit.
+    fn reserve(&self, host: IpAddr, now: Instant) -> Option<Instant> {
+        let mut attempts = self.0.lock().ok()?;
+        if attempts.len() >= 4096 {
+            attempts.retain(|_, attempt| now < attempt.expires);
+            if attempts.len() >= 4096 && !attempts.contains_key(&host) {
+                return None;
+            }
         }
-    }
-    let entry = attempts.entry(host).or_insert(Attempt {
-        expires: now,
-        count: 0,
-    });
-    if now >= entry.expires {
-        *entry = Attempt {
+        let entry = attempts.entry(host).or_insert(Attempt {
             expires: now + Duration::from_secs(60),
             count: 0,
+        });
+        if now >= entry.expires {
+            entry.expires = now + Duration::from_secs(60);
+            entry.count = 0;
+        }
+        if entry.count >= 5 {
+            return None;
+        }
+        entry.count += 1;
+        Some(entry.expires)
+    }
+
+    fn release(&self, host: IpAddr, expires: Instant) {
+        let Ok(mut attempts) = self.0.lock() else {
+            return;
         };
+        let Some(entry) = attempts.get_mut(&host) else {
+            return;
+        };
+        // A slow success cannot refund a failure in the next window.
+        if entry.expires != expires {
+            return;
+        }
+        entry.count -= 1;
+        if entry.count == 0 {
+            attempts.remove(&host);
+        }
     }
-    if entry.count >= 5 {
-        return false;
-    }
-    entry.count += 1;
-    true
 }
 
 fn failure(status: StatusCode, code: &str) -> Response {
@@ -241,11 +263,11 @@ async fn login(admin: &Admin, client: IpAddr, token: String, request: Request) -
         Ok(input) => input,
         Err(error) => return error,
     };
-    if !reserve_attempt(admin, client, Instant::now()) {
-        return rate_limited("60");
-    }
     let Ok(permit) = Arc::clone(&admin.slots).try_acquire_owned() else {
         return rate_limited("1");
+    };
+    let Some(expires) = admin.attempts.reserve(client, Instant::now()) else {
+        return rate_limited("60");
     };
     match run(admin, move |db| {
         let _permit = permit;
@@ -253,12 +275,15 @@ async fn login(admin: &Admin, client: IpAddr, token: String, request: Request) -
     })
     .await
     {
-        Ok((user, token)) => with_cookie(
-            Json(user).into_response(),
-            &token,
-            auth::SESSION_SECONDS,
-            admin.secure,
-        ),
+        Ok((user, token)) => {
+            admin.attempts.release(client, expires);
+            with_cookie(
+                Json(user).into_response(),
+                &token,
+                auth::SESSION_SECONDS,
+                admin.secure,
+            )
+        }
         Err(error) => response_error(error),
     }
 }
@@ -269,6 +294,7 @@ struct Draft {
     slug: String,
     title: String,
     body: String,
+    blocks: Option<Vec<editorial::Block>>,
 }
 
 #[derive(Deserialize)]
@@ -276,6 +302,7 @@ struct Draft {
 struct Edit {
     title: String,
     body: String,
+    blocks: Option<Vec<editorial::Block>>,
     version: i64,
 }
 
@@ -313,13 +340,44 @@ async fn dispatch(
     }
     let slug = params.remove("slug").unwrap_or_default();
     match matched.as_str() {
+        "/api/v1/articles" if request.method() != Method::POST => {
+            let Ok(Query(filter)) = Query::<editorial::Filter>::try_from_uri(request.uri()) else {
+                return failure(StatusCode::BAD_REQUEST, "invalid_input");
+            };
+            match run(&admin, move |db| editorial::list(db, filter)).await {
+                Ok(list) => Json(list).into_response(),
+                Err(error) => response_error(error),
+            }
+        }
+        "/api/v1/articles/{slug}/preview/{id}" => {
+            let Some(id) = params
+                .get("id")
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            else {
+                return failure(StatusCode::BAD_REQUEST, "invalid_input");
+            };
+            match run(&admin, move |db| editorial::preview(db, &slug, id)).await {
+                Ok(article) => site::preview(article),
+                Err(error) => response_error(error),
+            }
+        }
         "/api/v1/articles" => {
             let input: Draft = match decode(request, 7 << 20).await {
                 Ok(input) => input,
                 Err(error) => return error,
             };
             match run(&admin, move |db| {
-                content::create_draft(db, &input.slug, &input.title, &input.body)?;
+                content::create_draft(
+                    db,
+                    &input.slug,
+                    &input.title,
+                    &input.body,
+                    Metadata {
+                        author: Some(user.id),
+                        blocks: input.blocks,
+                    },
+                )?;
                 Ok(input.slug)
             })
             .await
@@ -343,7 +401,17 @@ async fn dispatch(
                 return failure(StatusCode::BAD_REQUEST, "invalid_input");
             }
             match run(&admin, move |db| {
-                revisions::save_draft(db, &slug, &input.title, &input.body, input.version)
+                revisions::save_draft(
+                    db,
+                    &slug,
+                    &input.title,
+                    &input.body,
+                    input.version,
+                    Metadata {
+                        author: Some(user.id),
+                        blocks: input.blocks,
+                    },
+                )
             })
             .await
             {
@@ -377,5 +445,55 @@ async fn dispatch(
             }
         }
         _ => failure(StatusCode::NOT_FOUND, "not_found"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Instant, IpAddr, LoginAttempts};
+    use std::net::Ipv4Addr;
+
+    const HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+    #[test]
+    fn login_limit_retains_failures_across_success_and_expires() {
+        let limiter = LoginAttempts::default();
+        let now = Instant::now();
+        for _ in 0..4 {
+            limiter.reserve(HOST, now).unwrap();
+        }
+        let window = limiter.reserve(HOST, now).unwrap();
+        assert_eq!(window, now + Duration::from_secs(60));
+        assert!(limiter.reserve(HOST, now).is_none());
+        limiter.release(HOST, window);
+        limiter.reserve(HOST, now).unwrap();
+        assert!(
+            limiter
+                .reserve(HOST, window - Duration::from_nanos(1))
+                .is_none()
+        );
+        limiter
+            .reserve(Ipv4Addr::new(192, 0, 2, 2).into(), now)
+            .unwrap();
+        limiter.reserve(HOST, window).unwrap();
+    }
+
+    #[test]
+    fn delayed_login_cannot_release_new_window() {
+        let limiter = LoginAttempts::default();
+        let old = limiter.reserve(HOST, Instant::now()).unwrap();
+        for _ in 0..5 {
+            limiter.reserve(HOST, old).unwrap();
+        }
+        limiter.release(HOST, old);
+        assert!(limiter.reserve(HOST, old).is_none());
+    }
+
+    #[test]
+    fn successful_login_releases_address() {
+        let limiter = LoginAttempts::default();
+        let window = limiter.reserve(HOST, Instant::now()).unwrap();
+        limiter.release(HOST, window);
+        assert!(limiter.0.lock().unwrap().is_empty());
     }
 }

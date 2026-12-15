@@ -1,6 +1,7 @@
 mod admin;
 mod auth;
 mod content;
+mod editorial;
 mod revisions;
 mod site;
 
@@ -143,7 +144,13 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Draft { slug, title, file } => {
             let body = read_body(&file)?;
-            content::create_draft(&mut content::open_for_write(&db)?, &slug, &title, &body)?;
+            content::create_draft(
+                &mut content::open_for_write(&db)?,
+                &slug,
+                &title,
+                &body,
+                Default::default(),
+            )?;
             println!("Đã lưu bản nháp {slug}");
         }
         Command::Publish {
@@ -172,6 +179,7 @@ fn run(cli: Cli) -> Result<()> {
                 &title,
                 &body,
                 version,
+                Default::default(),
             )?;
         }
         Command::Revisions { slug } => {
