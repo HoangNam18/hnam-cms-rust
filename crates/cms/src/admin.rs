@@ -92,6 +92,14 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         .route("/api/v1/articles/{slug}", get(dispatch))
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
+        .route(
+            "/api/v1/articles/{slug}/schedule",
+            get(dispatch).put(dispatch),
+        )
+        .route(
+            "/api/v1/articles/{slug}/schedule/{id}",
+            axum::routing::delete(dispatch),
+        )
         .route("/api/v1/articles/{slug}/publish", post(dispatch))
         .route("/api/v1/articles/{slug}/unpublish", post(dispatch))
         .route_layer(middleware::from_fn_with_state(
@@ -292,6 +300,14 @@ struct Publication {
     version: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleInput {
+    revision: i64,
+    version: i64,
+    run_at: String,
+}
+
 async fn dispatch(
     State(admin): State<Arc<Admin>>,
     ConnectInfo(client): ConnectInfo<SocketAddr>,
@@ -391,6 +407,64 @@ async fn dispatch(
                         blocks: input.blocks,
                     },
                 )
+            })
+            .await
+            {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(error) => response_error(error),
+            }
+        }
+        "/api/v1/articles/{slug}/schedule" if request.method() != Method::PUT => {
+            match run(&admin, move |db| crate::schedules::latest(db, &slug)).await {
+                Ok(job) => Json(job).into_response(),
+                Err(error) => response_error(error),
+            }
+        }
+        "/api/v1/articles/{slug}/schedule" => {
+            if user.role == "editor" {
+                return response_error(ClientError::Forbidden.into());
+            }
+            let input: ScheduleInput = match decode(request, 8 << 10).await {
+                Ok(input) => input,
+                Err(error) => return error,
+            };
+            let Ok(due) = chrono::DateTime::parse_from_rfc3339(&input.run_at) else {
+                return response_error(ClientError::Invalid.into());
+            };
+            if input.revision < 1
+                || input.version < 1
+                || due.timestamp_subsec_nanos() >= 1_000_000_000
+            {
+                return response_error(ClientError::Invalid.into());
+            }
+            match run(&admin, move |db| {
+                crate::schedules::schedule(
+                    db,
+                    &slug,
+                    &token,
+                    (input.revision, input.version),
+                    due.timestamp(),
+                )
+            })
+            .await
+            {
+                Ok(job) => Json(job).into_response(),
+                Err(error) => response_error(error),
+            }
+        }
+        "/api/v1/articles/{slug}/schedule/{id}" => {
+            if user.role == "editor" {
+                return response_error(ClientError::Forbidden.into());
+            }
+            let Some(id) = params
+                .get("id")
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            else {
+                return response_error(ClientError::Invalid.into());
+            };
+            match run(&admin, move |db| {
+                crate::schedules::cancel(db, &slug, &token, id)
             })
             .await
             {

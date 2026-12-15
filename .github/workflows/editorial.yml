@@ -39,3 +39,5 @@ jobs:
         env:
           CMS_BIN: ../target/debug/hnam-cms-rust
         run: npm test
+      - name: Exercise scheduled publication and the SQLite worker
+        run: python3 tests/scheduled_publication.py --producer ./target/debug/hnam-cms-rust --consumer ./target/debug/hnam-cms-rust --work-dir "$RUNNER_TEMP"

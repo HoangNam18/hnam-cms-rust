@@ -596,3 +596,26 @@ test('article list, status filters, literal search and pagination', async ({ pag
     await stop()
   }
 })
+
+test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Lịch xuất bản', 'Nội dung chờ xuất bản.')
+    await save(page)
+    await button(page, 'Xem trước').click()
+    await check(preview(page).locator('h1')).toHaveText('Lịch xuất bản')
+    const date = await page.evaluate(() => {
+      const future = new Date(Date.now() + 3600000)
+      return new Date(future.getTime() - future.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+    })
+    await page.getByLabel(/Thời điểm xuất bản/).fill(date)
+    await button(page, 'Lên lịch xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã lưu lịch xuất bản')
+    expect((await page.request.get(url + '/articles/lich-xuat-ban')).status()).toBe(404)
+    await button(page, 'Hủy lịch xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã hủy lịch xuất bản')
+  } finally {
+    await stop()
+  }
+})

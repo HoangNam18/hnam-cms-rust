@@ -47,7 +47,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3..=5 => (),
+        3..=6 => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     if version < 4 {
@@ -55,6 +55,9 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     }
     if version < 5 {
         transaction.execute_batch(include_str!("withdrawals.sql"))?;
+    }
+    if version < 6 {
+        transaction.execute_batch(include_str!("schedules.sql"))?;
     }
     transaction.commit()?;
     Ok(connection)
