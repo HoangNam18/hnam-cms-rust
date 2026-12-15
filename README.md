@@ -82,4 +82,16 @@ cargo run --locked -- --db /path/to/cms-copy.db publish --slug draft-slug
 
 The Rust CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. Both CLIs store the schema version in `PRAGMA user_version`. Version 1 databases are also the migration input for later releases, so use a copy when moving a database between tools or versions.
 
+## Edit a draft without changing the public article
+
+The local `revisions -slug hello` command returns the current `lock_version`, the draft and published revision IDs, and the saved revisions. Pass that lock version to `edit -slug hello -title 'Updated title' -file article.txt -version VERSION`. Saving creates a new draft revision. Use `revisions` again to review it and then `publish -slug hello -revision ID -version VERSION` to publish that exact draft.
+
+The CLI also accepts `publish -slug hello` to publish the current draft. Use the explicit ID and version when a review must apply to a specific revision. Repeating the same successful publication keeps its original timestamp and event record.
+
+## Upgrade a SQLite v1 database
+
+Stop the CMS and any other writers, then make a consistent SQLite backup. Start the upgraded binary using a copy first. The first command that opens the database migrates it to the current schema in one transaction. Check the public site and local revision history on the copy before using it as the active database. To go back to an older binary, stop the upgraded process and restore the pre-upgrade backup.
+
+See the [editorial API guide](docs/editorial-api.md) for local account creation, login and Editor/Publisher permissions.
+
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).
