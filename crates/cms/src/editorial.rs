@@ -1,0 +1,200 @@
+use anyhow::{Result, ensure};
+use regex_lite::Regex;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+use crate::auth::ClientError;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Block {
+    kind: String,
+    runs: Vec<Run>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    text: String,
+    #[serde(default)]
+    bold: bool,
+    #[serde(default)]
+    href: String,
+}
+
+#[derive(Default)]
+pub struct Metadata {
+    pub author: Option<i64>,
+    pub blocks: Option<Vec<Block>>,
+}
+
+static LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?([/?#][^[:space:][:cntrl:]<>"\\]*)?$"#)
+        .expect("valid link pattern")
+});
+
+impl Metadata {
+    pub fn encode(&self, body: &str) -> Result<Option<String>> {
+        let Some(blocks) = &self.blocks else {
+            return Ok(None);
+        };
+        let mut plain = String::new();
+        for (i, block) in blocks.iter().enumerate() {
+            ensure!(
+                matches!(block.kind.as_str(), "paragraph" | "heading" | "bullet"),
+                ClientError::Invalid
+            );
+            if i > 0 {
+                plain.push('\n')
+            }
+            for run in &block.runs {
+                ensure!(
+                    !run.text.is_empty()
+                        && !run.text.contains('\0')
+                        && (run.href.is_empty()
+                            || (run.href.len() <= 2048 && LINK.is_match(&run.href))),
+                    ClientError::Invalid
+                );
+                plain.push_str(&run.text);
+            }
+        }
+        ensure!(plain == body, ClientError::Invalid);
+        Ok(Some(serde_json::to_string(&blocks)?))
+    }
+}
+
+pub fn decode(raw: Option<String>) -> Result<Option<Vec<Block>>> {
+    Ok(raw.map(|value| serde_json::from_str(&value)).transpose()?)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Filter {
+    state: String,
+    q: String,
+    page: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Listing {
+    items: Vec<Item>,
+    total: i64,
+}
+
+#[derive(Serialize)]
+struct Item {
+    slug: String,
+    title: String,
+    revision: i64,
+    created_at: Option<i64>,
+    author: Option<String>,
+    state: String,
+}
+
+pub fn list(db: &Connection, filter: Filter) -> Result<Listing> {
+    let page = filter.page.unwrap_or(1);
+    ensure!(
+        (1..=1_000_000).contains(&page)
+            && filter.q.len() <= 1024
+            && matches!(
+                filter.state.as_str(),
+                "" | "draft" | "published" | "modified"
+            ),
+        ClientError::Invalid
+    );
+    let mut statement = db.prepare(include_str!("list.sql"))?;
+    let mut rows = statement.query(params![filter.state, filter.q.trim(), (page - 1) * 10])?;
+    let mut listing = Listing {
+        items: Vec::new(),
+        total: 0,
+    };
+    while let Some(row) = rows.next()? {
+        listing.total = row.get(6)?;
+        let state: String = row.get(5)?;
+        if state.is_empty() {
+            continue;
+        }
+        listing.items.push(Item {
+            slug: row.get(0)?,
+            title: row.get(1)?,
+            revision: row.get(2)?,
+            created_at: row.get(3)?,
+            author: row.get(4)?,
+            state,
+        });
+    }
+    Ok(listing)
+}
+
+pub struct Preview {
+    pub title: String,
+    pub body: String,
+    pub blocks: Option<Vec<Block>>,
+}
+
+pub fn preview(db: &Connection, slug: &str, id: i64) -> Result<Preview> {
+    let (title, body, raw) = db
+        .query_row(
+            "SELECT r.title, r.body, r.blocks FROM article_revisions r
+          JOIN articles a ON a.id=r.article_id WHERE a.slug=?1 AND r.id=?2",
+            params![slug, id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    Ok(Preview {
+        title,
+        body,
+        blocks: decode(raw)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_draft_links_and_plain_text() {
+        for (href, valid) in [
+            ("https://example.org/read?id=1&lang=vi", true),
+            ("http://example.org", true),
+            ("javascript:void(0)", false),
+            ("https://example.org/\nline", false),
+            ("//example.org", false),
+            ("https://guest@example.org/", false),
+        ] {
+            let metadata = Metadata {
+                author: None,
+                blocks: Some(vec![Block {
+                    kind: "paragraph".into(),
+                    runs: vec![Run {
+                        text: "Đọc".into(),
+                        href: href.into(),
+                        bold: true,
+                    }],
+                }]),
+            };
+            assert_eq!(metadata.encode("Đọc").is_ok(), valid, "{href}");
+            assert!(metadata.encode("Khác").is_err());
+        }
+    }
+
+    #[test]
+    fn list_past_last_page_keeps_total() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = crate::content::open_for_write(&tmp.path().join("test.db"))?;
+        crate::content::create_draft(&mut db, "tin", "Hà Nội", "Bài viết", Metadata::default())?;
+        let page = list(
+            &db,
+            Filter {
+                state: "draft".into(),
+                q: "Hà Nội".into(),
+                page: Some(2),
+            },
+        )?;
+        assert!(page.items.is_empty());
+        assert_eq!(page.total, 1);
+        Ok(())
+    }
+}

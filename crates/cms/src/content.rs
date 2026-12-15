@@ -1,11 +1,9 @@
-use std::{
-    collections::BTreeSet,
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
+
+use crate::{auth::ClientError, revisions::append_revision};
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -19,6 +17,7 @@ pub struct ArticleSummary {
 pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
+    pub blocks: Option<String>,
 }
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
@@ -34,15 +33,61 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match version {
-        0 => transaction.execute_batch(include_str!("schema.sql"))?,
-        1 => (),
+        0 => {
+            transaction.execute_batch(include_str!("schema.sql"))?;
+            transaction.execute_batch(include_str!("revisions.sql"))?;
+            transaction.execute_batch(include_str!("auth.sql"))?;
+        }
+        1 => {
+            transaction.execute_batch(include_str!("revisions.sql"))?;
+            transaction.execute_batch(include_str!("auth.sql"))?;
+        }
+        2 => transaction.execute_batch(include_str!("auth.sql"))?,
+        3 | 4 => (),
         _ => bail!("unsupported SQLite schema version {version}"),
+    }
+    if version < 4 {
+        transaction.execute_batch(include_str!("editorial.sql"))?;
     }
     transaction.commit()?;
     Ok(connection)
+}
+
+pub fn open_admin(path: &Path) -> Result<Connection> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    Ok(connection)
+}
+
+pub fn create_draft(
+    connection: &mut Connection,
+    slug: &str,
+    title: &str,
+    body: &str,
+    meta: crate::editorial::Metadata,
+) -> Result<()> {
+    validate_slug(slug)?;
+    let title = validate_text(title, body)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let rows = transaction.execute(
+        "INSERT INTO articles (slug) VALUES (?1) ON CONFLICT (slug) DO NOTHING",
+        [slug],
+    )?;
+    ensure!(rows == 1, ClientError::Conflict);
+    append_revision(
+        &transaction,
+        transaction.last_insert_rowid(),
+        title,
+        body,
+        false,
+        &meta,
+    )?;
+    transaction.commit()?;
+    Ok(())
 }
 
 pub fn validate_slug(slug: &str) -> Result<()> {
@@ -54,7 +99,7 @@ pub fn validate_slug(slug: &str) -> Result<()> {
                         .bytes()
                         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
             }),
-        "slug must have 1–120 lowercase ASCII letters or digits, with hyphens between words"
+        ClientError::Invalid
     );
     Ok(())
 }
@@ -76,48 +121,10 @@ pub fn validate_body(body: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn create_draft(
-    connection: &Connection,
-    slug: &str,
-    title: &str,
-    body: &str,
-    published: bool,
-) -> Result<()> {
-    validate_slug(slug)?;
-    validate_title(title)?;
-    validate_body(body)?;
-    let title = title.trim();
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    let columns = if published {
-        "slug, title, body, published_at"
-    } else {
-        "slug, title, body"
-    };
-    let values = if published {
-        params![slug, title, body, now]
-    } else {
-        params![slug, title, body]
-    };
-    let sql = format!(
-        "INSERT INTO articles ({columns}) VALUES ({}) ON CONFLICT (slug) DO NOTHING",
-        (0..(if published { 4 } else { 3 }))
-            .map(|_| "?")
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let rows = connection.execute(&sql, values)?;
-    ensure!(rows == 1, "slug already in use");
-    Ok(())
-}
-
-pub fn publish(connection: &Connection, slug: &str) -> Result<()> {
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    let rows = connection.execute(
-        "UPDATE articles SET published_at = COALESCE(published_at, ?1) WHERE slug = ?2",
-        params![now, slug],
-    )?;
-    ensure!(rows == 1, "article not found");
-    Ok(())
+pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+    validate_title(title).map_err(|_| ClientError::Invalid)?;
+    validate_body(body).map_err(|_| ClientError::Invalid)?;
+    Ok(title.trim())
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
@@ -131,16 +138,15 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
 pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = connection.prepare(
-        "SELECT slug, title, published_at FROM articles
-         WHERE published_at IS NOT NULL ORDER BY published_at DESC, slug",
+        "SELECT a.slug, r.title, a.published_at
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug",
     )?;
     Ok(query
         .query_map([], summary)?
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// Slugs already stored in the database at `path`, read without creating or
-/// modifying the file. A missing database yields an empty set.
 pub fn existing_slugs(path: &Path) -> Result<BTreeSet<String>> {
     if !path.exists() {
         return Ok(BTreeSet::new());
@@ -156,13 +162,15 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(connection
         .query_row(
-            "SELECT slug, title, published_at, body FROM articles
-         WHERE slug = ?1 AND published_at IS NOT NULL",
+            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks
+             FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+             WHERE a.slug = ?1",
             [slug],
             |row| {
                 Ok(Article {
                     summary: summary(row)?,
                     body: row.get(3)?,
+                    blocks: row.get(4)?,
                 })
             },
         )
