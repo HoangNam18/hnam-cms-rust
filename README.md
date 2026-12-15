@@ -113,7 +113,7 @@ ls -l cms.db
 
 Passing `--db` with an absolute path makes the database location explicit on every command, which is the safer choice when several instances run at once.
 
-The database file and its schema are created automatically when the file is missing, or when an existing file reports `user_version` 0. The parent directory must already exist. SQLite versions 1 through 3 migrate to the current schema when opened for writing. Schema version 4 opens directly. Use a backup copy when moving a database between versions. The literal string `:memory:` is treated as a normal file name, not as an in-memory database.
+The database file and its schema are created automatically when the file is missing, or when an existing file reports `user_version` 0. The parent directory must already exist. Opening a database for writing migrates supported older schemas, including version 1, to the schema used by the executable. Use a backup copy when moving a database between versions. The literal string `:memory:` is treated as a normal file name, not as an in-memory database.
 
 ### Testing the migration on a copy
 
