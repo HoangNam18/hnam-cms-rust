@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Columns2,
   Eye,
   EyeOff,
   FileText,
@@ -17,6 +18,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   UserRound,
@@ -25,6 +27,7 @@ import {
 import type { User, Listing, History, Revision, State } from './content'
 import { language, t, date, states } from './i18n'
 import Writer from './Writer.vue'
+import Comparison from './Comparison.vue'
 import Landscape from './Landscape.vue'
 
 const user = ref<User>()
@@ -52,6 +55,7 @@ const history = ref<History>(),
 const draft = computed(() =>
   history.value?.revisions.find((r) => r.id === history.value!.draft_revision_id),
 )
+const comparing = ref(false)
 const preview = ref<HTMLDialogElement>(),
   selected = ref<Revision>(),
   html = ref('')
@@ -82,6 +86,7 @@ function clearPreview() {
   selected.value = undefined
 }
 function clearArticle() {
+  comparing.value = false
   history.value = undefined
   slug.value = title.value = html.value = ''
   selected.value = undefined
@@ -247,6 +252,10 @@ async function save() {
   if (history.value)
     await request(articleURL() + '/draft', 'PUT', { ...payload, version: history.value.lock_version })
   else await request('/articles', 'POST', { ...payload, slug: slug.value })
+  await reloadSaved(expected)
+  message.value = t('Đã lưu nháp', 'Draft saved')
+}
+async function reloadSaved(expected: number) {
   const data = await request<History>(articleURL())
   showDraft(data)
   if (data.lock_version !== expected) {
@@ -255,7 +264,24 @@ async function save() {
       t('Có bản sửa mới hơn. Vui lòng kiểm tra lại.', 'A newer draft was saved. Please review it.'),
     )
   }
-  message.value = t('Đã lưu nháp', 'Draft saved')
+}
+function restore() {
+  const source = selected.value
+  if (!source || !history.value || source.id === draft.value?.id || dirty.value || conflict.value)
+    return
+  const version = history.value.lock_version
+  run(async () => {
+    // Copy the original blocks directly, including plain revisions without blocks.
+    await request(articleURL() + '/draft', 'PUT', {
+      title: source.title,
+      body: source.body,
+      blocks: source.blocks,
+      version,
+    })
+    preview.value?.close()
+    await reloadSaved(version + 1)
+    message.value = t(`Đã tạo bản nháp từ #${source.id}`, `Draft created from #${source.id}`)
+  })
 }
 async function review(revision?: Revision) {
   if (!revision && (dirty.value || !history.value)) await save()
@@ -504,29 +530,41 @@ function publish() {
               )
             }}</small>
           </div>
-          <div class="sheet versions" v-if="history">
+          <div class="sheet" v-if="history">
             <h2><Versions />{{ t('Lịch sử chỉnh sửa', 'Revision history') }}</h2>
             <button
-              v-for="rev in history.revisions"
-              :key="rev.id"
+              v-if="history.revisions.length > 1"
+              class="normal compare-button"
               :disabled="busy"
-              @click="run(() => review(rev))"
+              @click="comparing = true"
             >
-              <Clock3 /><span
-                >#{{ rev.id }} · {{ rev.author ?? t('Không rõ', 'Unknown')
-                }}<small>{{ date(rev.created_at) }}</small></span
-              ><Eye />
+              <Columns2 />{{ t('So sánh phiên bản', 'Compare revisions') }}
             </button>
+            <div class="versions">
+              <button
+                v-for="rev in history.revisions"
+                :key="rev.id"
+                :disabled="busy"
+                @click="run(() => review(rev))"
+              >
+                <Clock3 /><span
+                  >#{{ rev.id }} · {{ rev.author ?? t('Không rõ', 'Unknown')
+                  }}<small>{{ date(rev.created_at) }}</small></span
+                ><Eye />
+              </button>
+            </div>
           </div>
         </aside>
       </div>
+      <Comparison v-if="comparing && history" :history="history" @close="comparing = false" />
       <dialog
         ref="preview"
         class="preview"
+        aria-labelledby="preview-title"
         @close="clearPreview"
       >
         <div class="row">
-          <h2>{{ t('Xem trước', 'Preview') }} #{{ selected?.id }}</h2>
+          <h2 id="preview-title">{{ t('Xem trước', 'Preview') }} #{{ selected?.id }}</h2>
           <span class="spacer" />
           <button
             v-if="
@@ -552,6 +590,22 @@ function publish() {
           :title="t('Bản xem trước', 'Draft preview')"
           :srcdoc="html"
         ></iframe>
+        <div v-if="selected && draft && selected.id !== draft.id" class="restore row">
+          <small v-if="dirty || conflict">
+            {{ conflict
+              ? t('Tải bản mới nhất trước khi khôi phục.', 'Reload the latest draft before restoring.')
+              : t('Lưu thay đổi trước khi khôi phục.', 'Save your changes before restoring.') }}
+          </small>
+          <small v-else>
+            {{ t(
+              'Tạo bản nháp mới. Lịch sử và bài công khai vẫn được giữ nguyên.',
+              'Create a new draft. Earlier revisions and the live article stay unchanged.',
+            ) }}
+          </small>
+          <button class="primary" :disabled="busy || dirty || conflict" @click="restore">
+            <RotateCcw />{{ t('Khôi phục thành nháp', 'Restore as draft') }}
+          </button>
+        </div>
       </dialog>
     </template>
   </main>

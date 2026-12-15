@@ -14,7 +14,7 @@ export type History = {
 }
 
 type Run = { text: string; bold: boolean; href: string }
-type Block = { kind: 'paragraph' | 'heading' | 'bullet'; runs: Run[] }
+export type Block = { kind: 'paragraph' | 'heading' | 'bullet'; runs: Run[] }
 
 // The wire format is deliberately flat. Neither raw HTML nor editor attributes are stored.
 export function serialize(doc: JSONContent) {

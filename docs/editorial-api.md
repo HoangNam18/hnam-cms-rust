@@ -15,7 +15,7 @@ Replace `CMS` with the executable for this repository. Start `CMS -db cms.db ser
 
 Mutations require an `Origin` header matching the configured origin. Local loopback serving accepts the corresponding loopback or localhost origin by default. For browsers connecting through an HTTPS reverse proxy, pass `serve -origin https://cms.example.com` using the actual browser origin. Omit the trailing slash. The proxy must terminate TLS.
 
-Successful login sets an HttpOnly, SameSite=Strict cookie scoped to the API for up to 12 hours. An HTTPS origin adds the Secure flag. Login attempts are limited to five per source IP per minute per server process. Behind a reverse proxy, the source address is the proxy connection. API responses containing session or draft data use `Cache-Control: no-store`.
+Successful login sets an HttpOnly, SameSite=Strict cookie scoped to the API for up to 12 hours. An HTTPS origin adds the Secure flag. Each server process allows five failed or pending sign-ins per source IP in a one-minute window. A successful sign-in releases only its own slot. A full window returns 429 with `Retry-After: 60`. A busy password verifier returns 429 with `Retry-After: 1` without consuming an attempt. Behind a reverse proxy, clients share the proxy connection address. Forwarded headers do not change this address. API responses containing session or draft data use `Cache-Control: no-store`.
 
 Editor, Publisher and Administrator can create, read and edit shared drafts. Only Publisher and Administrator can publish through HTTP. The local publication CLI runs with the operator's filesystem privileges.
 
@@ -56,7 +56,13 @@ To create or edit rich text, send `blocks` alongside a plain `body`. Each block 
 }
 ```
 
-The admin interface offers a reload when a save or publication is stale. Copy unsaved edits before reloading. The confirmation sends the exact revision ID and version from the reviewed draft. Earlier revisions are available for preview only.
+The admin interface offers a reload when a save or publication is stale. Copy unsaved edits before reloading. The confirmation sends the exact revision ID and version from the reviewed draft. To reuse an earlier revision, open its preview and choose **Restore as draft**. The editor submits the original title, body and blocks with the current lock version to the draft endpoint. This creates a revision under the signed-in account and leaves the published revision unchanged. Save pending edits first. If another user has saved a newer draft, reload it before deciding whether to restore.
+
+## Comparing saved revisions
+
+Open **Compare revisions** in the history panel. Choose two saved revisions or swap their order. By default the draft is compared with the published revision when they differ, otherwise with its predecessor. The comparison highlights title, paragraph, formatting and link changes. Unsaved edits are excluded. This view does not write to the server.
+
+For an article with more than 1,000 blocks or plain-text lines, both versions appear as full text to bound the cost of matching paragraphs.
 
 ## Database compatibility
 
