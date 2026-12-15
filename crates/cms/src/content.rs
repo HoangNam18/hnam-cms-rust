@@ -17,6 +17,7 @@ pub struct ArticleSummary {
 pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
+    pub blocks: Option<String>,
 }
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
@@ -46,8 +47,11 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3 => (),
+        3 | 4 => (),
         _ => bail!("unsupported SQLite schema version {version}"),
+    }
+    if version < 4 {
+        transaction.execute_batch(include_str!("editorial.sql"))?;
     }
     transaction.commit()?;
     Ok(connection)
@@ -64,6 +68,7 @@ pub fn create_draft(
     slug: &str,
     title: &str,
     body: &str,
+    meta: crate::editorial::Metadata,
 ) -> Result<()> {
     ensure!(
         slug.len() <= 120
@@ -88,6 +93,7 @@ pub fn create_draft(
         title,
         body,
         false,
+        &meta,
     )?;
     transaction.commit()?;
     Ok(())
@@ -130,7 +136,7 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(connection
         .query_row(
-            "SELECT a.slug, r.title, a.published_at, r.body
+            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks
              FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
              WHERE a.slug = ?1",
             [slug],
@@ -138,6 +144,7 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
                 Ok(Article {
                     summary: summary(row)?,
                     body: row.get(3)?,
+                    blocks: row.get(4)?,
                 })
             },
         )

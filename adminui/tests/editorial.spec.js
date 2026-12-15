@@ -1,0 +1,369 @@
+import { test, expect } from '@playwright/test'
+import { spawn, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { randomBytes } from 'node:crypto'
+import { resolve } from 'node:path'
+import { mkdirSync } from 'node:fs'
+
+test.setTimeout(360000)
+test.use({ actionTimeout: 30000 })
+const check = expect.configure({ timeout: 30000 })
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+const title = (page) => page.getByRole('textbox', { name: 'Tiêu đề', exact: true })
+const body = (page) => page.getByRole('textbox', { name: 'Nội dung bài viết' })
+const preview = (page) => page.frameLocator('iframe')
+const password = randomBytes(20).toString('hex')
+
+async function start(info, roles) {
+  if (!process.env.CMS_BIN) throw Error('Set CMS_BIN to the compiled server executable.')
+  const bin = resolve(process.env.CMS_BIN)
+  mkdirSync(info.outputDir, { recursive: true })
+  const db = info.outputPath('test.db')
+  for (const role of roles) {
+    execFileSync(bin, ['-db', db, 'user', 'create', '-username', role, '-role', role], {
+      input: password + '\n',
+      timeout: 30000,
+    })
+  }
+  const server = spawn(bin, ['-db', db, 'serve', '-addr', '127.0.0.1:0'])
+  const url = await new Promise((accept, reject) => {
+    let text = ''
+    server.stderr.on('data', (chunk) => {
+      text += chunk
+      const match = text.match(/http:\/\/127\.0\.0\.1:\d+/)
+      if (match) accept(match[0])
+    })
+    server.on('exit', () => reject(Error(text)))
+    server.on('error', reject)
+  })
+  return {
+    url,
+    stop: async () => {
+      if (server.exitCode === null && server.signalCode === null) {
+        const exit = once(server, 'exit')
+        server.kill()
+        await exit
+      }
+    },
+  }
+}
+async function login(page, url, role, invalid = false) {
+  await page.goto(url + '/admin/')
+  const submit = button(page, 'Đăng nhập')
+  await page.getByLabel('Tên đăng nhập').fill(role)
+  if (invalid) {
+    await page.getByLabel('Mật khẩu', { exact: true }).fill('invalid')
+    await submit.click()
+    await check(page.getByRole('alert')).toContainText('không đúng')
+  }
+  await page.getByLabel('Mật khẩu', { exact: true }).fill(password)
+  await submit.click()
+  await check(button(page, 'Viết bài')).toBeVisible()
+}
+async function compose(page, heading, text) {
+  await button(page, 'Viết bài').click()
+  await title(page).fill(heading)
+  await body(page).fill(text)
+}
+async function save(page) {
+  await button(page, 'Lưu nháp').click()
+  await check(page.getByRole('status')).toHaveText('Đã lưu nháp')
+}
+async function open(page, name) {
+  await page.reload()
+  await page.locator('.story').filter({ hasText: name }).click()
+  await check(title(page)).toHaveValue(name)
+}
+async function confirm(page, heading) {
+  await button(page, 'Xuất bản').click()
+  await check(preview(page).locator('h1')).toHaveText(heading)
+  await button(page, 'Xác nhận xuất bản').click()
+}
+async function publish(page, heading) {
+  await confirm(page, heading)
+  await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+}
+async function shot(page, info, name) {
+  await page.screenshot({ path: info.outputPath(name + '.png'), fullPage: true })
+}
+
+test('editorial handoff, stale approvals, isolation and logout', async ({ browser }, info) => {
+  const { url, stop } = await start(info, ['editor', 'publisher', 'administrator'])
+  const pages = []
+  const errors = []
+  try {
+    for (let i = 0; i < 4; i++) {
+      const page = await browser.newPage({ viewport: { width: 1366, height: 850 } })
+      page.on('pageerror', (error) => errors.push(error.message))
+      pages.push(page)
+    }
+    const [editor, publisher, admin, guest] = pages
+    const api = url + '/api/v1/articles'
+    const post = api + '/ben-song'
+    const publicPost = url + '/articles/ben-song'
+    const mutation = { headers: { Origin: url } }
+    await editor.goto(url + '/admin')
+    await check(button(editor, 'Đăng nhập')).toBeVisible()
+    await shot(editor, info, 'login')
+    await button(editor, 'EN').click()
+    await check(button(editor, 'Sign in')).toBeVisible()
+    await button(editor, 'VI').click()
+    await login(editor, url, 'editor', true)
+    await button(editor, 'EN').click()
+    await check(button(editor, 'New article')).toBeVisible()
+    await button(editor, 'VI').click()
+    await compose(editor, 'Bến sông', 'Bản đầu tiên.')
+    await button(editor, 'Lưu và xem trước').click()
+    await check(preview(editor).locator('article')).toContainText('Bản đầu tiên.')
+    await button(editor, 'Đóng').click()
+    await check(button(editor, 'Xuất bản')).toHaveCount(0)
+    const first = await (await editor.request.get(post)).json()
+    const rev = first.draft_revision_id
+    expect(first.revisions[0].author).toBe('editor')
+    expect(
+      (
+        await editor.request.post(post + '/publish', {
+          ...mutation,
+          data: { version: first.lock_version, revision: rev },
+        })
+      ).status(),
+    ).toBe(403)
+    for (const path of [api, post, post + '/preview/' + rev]) {
+      const res = await guest.request.get(path)
+      expect(res.status()).toBe(401)
+      expect(res.headers()['cache-control']).toBe('no-store')
+    }
+    expect((await guest.goto(publicPost)).status()).toBe(404)
+    await guest.goto(url)
+    await check(guest.locator('main')).not.toContainText('Bến sông')
+    await editor.reload()
+    await compose(editor, 'Bến sông', 'Nội dung khác.')
+    await button(editor, 'Lưu nháp').click()
+    await check(editor.getByRole('alert')).toContainText('đã được dùng')
+    await check(body(editor)).toHaveText('Nội dung khác.')
+    editor.once('dialog', (dialog) => dialog.accept())
+    await button(editor, 'Bài viết').click()
+    await check(editor.locator('.story')).toHaveCount(1)
+    await login(publisher, url, 'publisher')
+    await publisher.locator('.story').filter({ hasText: 'Bến sông' }).click()
+    await publish(publisher, 'Bến sông')
+    await guest.goto(publicPost)
+    await check(guest.locator('article')).toContainText('Bản đầu tiên.')
+    await editor.reload()
+    await editor.locator('.story').click()
+    await title(editor).fill('Bến sông mùa hạ')
+    await body(editor).fill('Gió về từ bãi bồi.')
+    await save(editor)
+    await open(editor, 'Bến sông mùa hạ')
+    await check(body(editor)).toHaveText('Gió về từ bãi bồi.')
+    await check(editor.locator('.versions button')).toHaveCount(2)
+    await check(editor.locator('.versions button').first()).toContainText('editor')
+    await check(editor.locator('.versions small').first()).not.toHaveText('—')
+    await shot(editor, info, 'editor')
+    await button(editor, 'Xem trước').click()
+    await check(preview(editor).locator('h1')).toHaveText('Bến sông mùa hạ')
+    await check(preview(editor).locator('article')).toContainText('Gió về từ bãi bồi.')
+    await check(button(editor, 'Xác nhận xuất bản')).toHaveCount(0)
+    await shot(editor, info, 'preview')
+    await button(editor, 'Đóng').click()
+    await editor.locator('.versions button').last().click()
+    await check(preview(editor).locator('article')).toContainText('Bản đầu tiên.')
+    await button(editor, 'Đóng').click()
+    const stillOriginal = async () => {
+      await guest.goto(url)
+      await check(guest.locator('main a')).toHaveText('Bến sông')
+      await guest.goto(publicPost)
+      await check(guest.locator('article h1')).toHaveText('Bến sông')
+      await check(guest.locator('article')).toContainText('Bản đầu tiên.')
+      await check(guest.locator('article')).not.toContainText('Gió về')
+    }
+    await stillOriginal()
+    await open(publisher, 'Bến sông mùa hạ')
+    await button(publisher, 'Xuất bản').click()
+    await check(preview(publisher).locator('h1')).toHaveText('Bến sông mùa hạ')
+    await title(editor).fill('Ngày hè bên sông')
+    await body(editor).fill('Gió về từ bãi bồi xanh.')
+    await save(editor)
+    const response = publisher.waitForResponse(post + '/publish')
+    await button(publisher, 'Xác nhận xuất bản').click()
+    expect((await response).status()).toBe(409)
+    await check(publisher.getByRole('alert')).toContainText('Bài đã thay đổi')
+    await stillOriginal()
+    await button(publisher, 'Tải bản mới').click()
+    await publish(publisher, 'Ngày hè bên sông')
+    await guest.goto(url)
+    await check(guest.locator('main a')).toHaveText('Ngày hè bên sông')
+    await guest.goto(publicPost)
+    await check(guest.locator('article h1')).toHaveText('Ngày hè bên sông')
+    await check(guest.locator('article')).toContainText('Gió về từ bãi bồi xanh.')
+    await login(admin, url, 'administrator')
+    await admin.locator('.story').click()
+    await title(admin).fill('Ngày hè mới')
+    await save(admin)
+    await title(editor).fill('Sửa từ phiên cũ')
+    await button(editor, 'Lưu nháp').click()
+    await check(editor.getByRole('alert')).toContainText('Bài đã thay đổi')
+    await check(title(editor)).toHaveValue('Sửa từ phiên cũ')
+    await publish(admin, 'Ngày hè mới')
+    await guest.reload()
+    await check(guest.locator('article h1')).toHaveText('Ngày hè mới')
+    const cookies = await admin.context().cookies()
+    await button(admin, 'Đăng xuất').click()
+    await check(button(admin, 'Đăng nhập')).toBeVisible()
+    await admin.context().addCookies(cookies)
+    expect((await admin.request.get(post)).status()).toBe(401)
+    expect(errors).toEqual([])
+  } finally {
+    await Promise.all(pages.map((p) => p.close()))
+    await stop()
+  }
+})
+
+test('mobile editing, formatting, exact preview and safe public rendering', async ({ browser }, info) => {
+  const { url, stop } = await start(info, ['editor', 'publisher'])
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  })
+  const publisher = await browser.newPage()
+  try {
+    await login(page, url, 'editor')
+    await compose(page, 'Chuyện tháng sáu', 'Tiếng Việt')
+    const keyboard = page.keyboard
+    await button(page, 'Tiêu đề phụ').click()
+    await body(page).press('End')
+    await keyboard.press('Enter')
+    await keyboard.insertText('Đậm')
+    await keyboard.press('Shift+Home')
+    await button(page, 'In đậm').click()
+    await check(body(page)).toBeFocused()
+    await keyboard.press('End')
+    await keyboard.press('Enter')
+    await keyboard.insertText('Tham khảo')
+    await keyboard.press('Shift+Home')
+    await button(page, 'Liên kết').click()
+    await page.getByLabel('Địa chỉ liên kết').fill('https://example.com/page?a=1&b=2')
+    await button(page, 'Áp dụng').click()
+    await keyboard.press('Enter')
+    await check(body(page).locator('a')).toHaveText('Tham khảo')
+    await keyboard.insertText('Mục <em>một</em>')
+    await button(page, 'Danh sách').click()
+    await save(page)
+    await open(page, 'Chuyện tháng sáu')
+    await check(body(page).locator('h2')).toHaveText('Tiếng Việt')
+    await check(body(page).locator('a')).toHaveText('Tham khảo')
+    await check(body(page).locator('strong').first()).toHaveText('Đậm')
+    await check(body(page).locator('li')).toContainText('Mục <em>một</em>')
+    await check(body(page).locator('a').first()).toHaveAttribute(
+      'href',
+      'https://example.com/page?a=1&b=2',
+    )
+    const noOverflow = async () =>
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await noOverflow()
+    await shot(page, info, 'mobile')
+    await button(page, 'Xem trước').click()
+    const formatted = async (frame) => {
+      const article = frame.locator('article')
+      await check(article.locator('h2')).toHaveText('Tiếng Việt')
+      await check(article.locator('strong').first()).toHaveText('Đậm')
+      await check(article.locator('li')).toHaveText('Mục <em>một</em>')
+      await check(article.locator('em')).toHaveCount(0)
+      await check(article.locator('a').first()).toHaveAttribute(
+        'href',
+        'https://example.com/page?a=1&b=2',
+      )
+    }
+    await formatted(preview(page))
+    await noOverflow()
+    await shot(page, info, 'mobile-preview')
+    await login(publisher, url, 'publisher')
+    await publisher.locator('.story').click()
+    await publish(publisher, 'Chuyện tháng sáu')
+    await page.goto(url + '/articles/chuyen-thang-sau')
+    await formatted(page)
+    const api = url + '/api/v1/articles'
+    for (const block of [
+      { kind: 'unknown', runs: [{ text: 'one' }] },
+      { kind: 'paragraph', runs: [{ text: 'one', href: 'javascript:invalid' }] },
+      { kind: 'paragraph', runs: [{ text: 'two' }] },
+    ]) {
+      const res = await page.request.post(api, {
+        headers: { Origin: url },
+        data: { slug: 'invalid', title: 'Invalid', body: 'one', blocks: [block] },
+      })
+      expect(res.status()).toBe(400)
+    }
+  } finally {
+    await page.close()
+    await publisher.close()
+    await stop()
+  }
+})
+
+test('article list, status filters, literal search and pagination', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    const api = url + '/api/v1/articles'
+    const headers = { Origin: url }
+    const search = page.getByRole('searchbox')
+    for (let i = 0; i < 14; i++) {
+      const data = {
+        slug: 'post-' + i,
+        title: (i === 0 ? 'Bài khác' : 'Đà Lạt %_') + ' ' + i,
+        body: 'Text ' + i,
+      }
+      expect((await page.request.post(api, { headers, data })).status()).toBe(201)
+    }
+    for (const i of [1, 2]) {
+      const path = api + '/post-' + i
+      const item = await (await page.request.get(path)).json()
+      const data = { version: item.lock_version, revision: item.draft_revision_id }
+      expect((await page.request.post(path + '/publish', { headers, data })).status()).toBe(204)
+      if (i === 2)
+        expect(
+          (
+            await page.request.put(path + '/draft', {
+              headers,
+              data: { title: 'Bài đã sửa', body: 'New', version: 1 },
+            })
+          ).status(),
+        ).toBe(204)
+      expect((await page.request.get(api + '/post-0/preview/' + data.revision)).status()).toBe(404)
+      const previewResponse = await page.request.get(path + '/preview/' + data.revision)
+      expect(previewResponse.headers()['cache-control']).toBe('no-store')
+    }
+    await page.reload()
+    const items = page.locator('.story')
+    await check(items).toHaveCount(10)
+    await check(items.first()).toContainText('Bài đã sửa')
+    await shot(page, info, 'list')
+    await button(page, 'Có bản sửa').click()
+    await check(items).toHaveCount(1)
+    await check(items).toContainText('Bài đã sửa')
+    await button(page, 'Đã xuất bản').click()
+    await check(items).toContainText('Đà Lạt %_ 1')
+    await button(page, 'Bản nháp').click()
+    await check(items).toHaveCount(10)
+    await search.fill('Đà Lạt %_')
+    await search.press('Enter')
+    await check(page.locator('h1 small')).toHaveText('11')
+    await button(page, 'Sau').click()
+    await check(items).toHaveCount(1)
+    await check(items).toContainText('Đà Lạt %_ 3')
+    await check(search).toHaveValue('Đà Lạt %_')
+    await check(button(page, 'Bản nháp')).toHaveAttribute('aria-pressed', 'true')
+    await button(page, 'Trước').click()
+    await check(items.first()).toContainText('Đà Lạt %_ 13')
+    await search.fill('missing')
+    await search.press('Enter')
+    await check(items).toHaveCount(0)
+    await search.fill('   ')
+    await search.press('Enter')
+    await check(page.locator('h1 small')).toHaveText('12')
+  } finally {
+    await stop()
+  }
+})

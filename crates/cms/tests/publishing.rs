@@ -579,11 +579,11 @@ fn rejects_invalid_articles_and_unknown_schema_versions() {
         .query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0);
-    connection.pragma_update(None, "user_version", 4).unwrap();
+    connection.pragma_update(None, "user_version", 99).unwrap();
     let output = cli(&db, &["publish", "--slug", "good-slug"]);
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 4")
+        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 99")
     );
 }
 
