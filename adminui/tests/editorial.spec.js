@@ -529,3 +529,33 @@ test('article list, status filters, literal search and pagination', async ({ pag
     await stop()
   }
 })
+
+test('sign-ins from a shared address retain only failed attempts', async ({ request }, info) => {
+  const { url, stop } = await start(info, ['editor', 'publisher'])
+  const signIn = (username, value) =>
+    request.post(url + '/api/v1/auth/login', {
+      headers: { Origin: url },
+      data: { username, password: value },
+    })
+  try {
+    for (let i = 0; i < 6; i++) {
+      const username = i % 2 ? 'publisher' : 'editor'
+      const result = await signIn(username, password)
+      expect(result.status()).toBe(200)
+      expect((await result.json()).role).toBe(username)
+    }
+    for (let i = 0; i < 4; i++) {
+      const result = await signIn('editor', 'invalid')
+      expect(result.status()).toBe(401)
+      expect(await result.json()).toEqual({ error: 'authentication_required' })
+    }
+    expect((await signIn('publisher', password)).status()).toBe(200)
+    expect((await signIn('editor', 'invalid')).status()).toBe(401)
+    const limited = await signIn('publisher', password)
+    expect(limited.status()).toBe(429)
+    expect(limited.headers()['retry-after']).toBe('60')
+    expect(await limited.json()).toEqual({ error: 'rate_limited' })
+  } finally {
+    await stop()
+  }
+})
