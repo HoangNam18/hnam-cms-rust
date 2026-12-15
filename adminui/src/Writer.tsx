@@ -1,0 +1,208 @@
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
+import Document from '@tiptap/extension-document'
+import Paragraph from '@tiptap/extension-paragraph'
+import Text from '@tiptap/extension-text'
+import Heading from '@tiptap/extension-heading'
+import Bold from '@tiptap/extension-bold'
+import Link from '@tiptap/extension-link'
+import HardBreak from '@tiptap/extension-hard-break'
+import { BulletList, ListItem } from '@tiptap/extension-list'
+import { UndoRedo, Placeholder } from '@tiptap/extensions'
+import { Heading2, Bold as BoldIcon, List, Link2, Undo2, Redo2 } from 'lucide-react'
+import { documentFor, serialize, type Revision } from './content'
+import { useLanguage } from './i18n'
+
+export type WriterHandle = { read: () => ReturnType<typeof serialize> }
+
+export default function Writer({
+  revision,
+  busy,
+  onEdit,
+  ref,
+}: {
+  revision?: Revision
+  busy: boolean
+  onEdit: () => void
+  ref: Ref<WriterHandle>
+}) {
+  const { t } = useLanguage()
+  const [link, setLink] = useState('')
+  const modal = useRef<HTMLDialogElement>(null)
+  const selection = useRef({ from: 0, to: 0 })
+  const label = t('Nội dung bài viết', 'Article body')
+  const placeholder = useRef(t('Bắt đầu viết…', 'Start writing…'))
+  const editor = useEditor({
+    extensions: [
+      Document,
+      Paragraph,
+      Text,
+      Heading.configure({ levels: [2] }),
+      Bold,
+      BulletList,
+      ListItem.extend({ content: 'paragraph' }),
+      HardBreak,
+      UndoRedo,
+      Link.configure({
+        openOnClick: false,
+        autolink: false,
+        linkOnPaste: false,
+      }),
+      Placeholder.configure({ placeholder: () => placeholder.current }),
+    ],
+    editorProps: {
+      attributes: {
+        role: 'textbox',
+        'aria-label': label,
+        'aria-multiline': 'true',
+      },
+    },
+    content: documentFor(revision),
+    editable: !busy,
+    shouldRerenderOnTransaction: false,
+    onUpdate: onEdit,
+  })
+  const toolbar = useEditorState({
+    editor,
+    selector: ({ editor }) =>
+      editor && {
+        heading: editor.isActive('heading'),
+        bold: editor.isActive('bold'),
+        bulletList: editor.isActive('bulletList'),
+        link: editor.isActive('link'),
+        selectionEmpty: editor.state.selection.empty,
+        undo: editor.can().undo(),
+        redo: editor.can().redo(),
+      },
+  })
+  const placeholderText = t('Bắt đầu viết…', 'Start writing…')
+  useLayoutEffect(() => {
+    placeholder.current = placeholderText
+    editor?.setOptions({
+      editorProps: {
+        attributes: {
+          role: 'textbox',
+          'aria-label': label,
+          'aria-multiline': 'true',
+        },
+      },
+    })
+  }, [editor, label, placeholderText])
+
+  useLayoutEffect(() => {
+    editor?.setEditable(!busy, false)
+  }, [editor, busy])
+
+  useImperativeHandle(ref, () => ({ read: () => serialize(editor!.getJSON()) }), [editor])
+  if (!editor || !toolbar) return null
+
+  function showLink() {
+    const { from, to } = editor!.state.selection
+    selection.current = { from, to }
+    setLink(editor!.getAttributes('link').href ?? '')
+    modal.current?.showModal()
+  }
+  function applyLink() {
+    modal.current?.close()
+    const active = editor!
+    const chain = active.chain().setTextSelection(selection.current).extendMarkRange('link')
+    if (link.trim()) chain.setLink({ href: link.trim() }).run()
+    else chain.unsetLink().run()
+    // Collapse the selection before returning focus. An immediate Enter must not replace the label.
+    active.commands.setTextSelection(active.state.selection.to)
+    active.view.focus()
+  }
+
+  return (
+    <div className="writer">
+      <div
+        className="tools"
+        onMouseDown={(event) => {
+          event.preventDefault()
+        }}
+        role="group"
+        aria-label={t('Định dạng', 'Formatting')}
+      >
+        <button
+          type="button"
+          title={t('Tiêu đề phụ', 'Heading')}
+          aria-pressed={toolbar.heading}
+          disabled={toolbar.bulletList}
+          onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+        >
+          <Heading2 />
+        </button>
+        <button
+          type="button"
+          title={t('In đậm', 'Bold')}
+          aria-pressed={toolbar.bold}
+          onClick={() => editor.chain().focus().toggleBold().run()}
+        >
+          <BoldIcon />
+        </button>
+        <button
+          type="button"
+          title={t('Danh sách', 'List')}
+          aria-pressed={toolbar.bulletList}
+          onClick={() => editor.chain().focus().toggleBulletList().run()}
+        >
+          <List />
+        </button>
+        <button
+          type="button"
+          title={t('Liên kết', 'Link')}
+          disabled={toolbar.selectionEmpty && !toolbar.link}
+          aria-pressed={toolbar.link}
+          onClick={showLink}
+        >
+          <Link2 />
+        </button>
+        <span className="spacer" />
+        <button
+          type="button"
+          title={t('Hoàn tác', 'Undo')}
+          disabled={!toolbar.undo}
+          onClick={() => editor.chain().focus().undo().run()}
+        >
+          <Undo2 />
+        </button>
+        <button
+          type="button"
+          title={t('Làm lại', 'Redo')}
+          disabled={!toolbar.redo}
+          onClick={() => editor.chain().focus().redo().run()}
+        >
+          <Redo2 />
+        </button>
+      </div>
+      <EditorContent editor={editor} />
+      <dialog ref={modal} className="link-dialog">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            applyLink()
+          }}
+        >
+          <label>
+            {t('Địa chỉ liên kết', 'Link address')}{' '}
+            <input
+              autoFocus
+              value={link}
+              onChange={(event) => setLink(event.currentTarget.value)}
+              type="url"
+              pattern="https?://.+"
+              placeholder="https://example.com"
+            />
+          </label>
+          <small>{t('Để trống để gỡ liên kết.', 'Leave empty to remove the link.')}</small>
+          <div className="row">
+            <button className="normal" type="button" onClick={() => modal.current?.close()}>
+              {t('Hủy', 'Cancel')}
+            </button>
+            <button className="primary">{t('Áp dụng', 'Apply')}</button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+  )
+}
