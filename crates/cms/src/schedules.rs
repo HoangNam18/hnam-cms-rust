@@ -163,6 +163,18 @@ fn execute_job(
     Ok(())
 }
 
+pub fn open_worker(path: &std::path::Path) -> Result<Connection> {
+    for attempt in 1..=4 {
+        match content::open_for_write(path) {
+            Err(error) if storage_busy(&error) => {
+                std::thread::sleep(Duration::from_millis(100 * attempt))
+            }
+            result => return result,
+        }
+    }
+    content::open_for_write(path)
+}
+
 fn storage_busy(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<rusqlite::Error>()

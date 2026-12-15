@@ -150,11 +150,11 @@ fn run(cli: Cli) -> Result<()> {
             if status {
                 println!(
                     "{}",
-                    serde_json::to_string(&schedules::status(&content::open_for_write(&db)?)?)?
+                    serde_json::to_string(&schedules::status(&schedules::open_worker(&db)?)?)?
                 );
                 return Ok(());
             }
-            drop(content::open_for_write(&db)?);
+            drop(schedules::open_worker(&db)?);
             tokio::runtime::Runtime::new()?.block_on(schedules::worker(db, once))?;
         }
         Command::Serve { addr, origin } => {
