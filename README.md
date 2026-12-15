@@ -90,6 +90,8 @@ The CLI also accepts `publish -slug hello` to publish the current draft. Use the
 
 ## Upgrade a SQLite v1 database
 
-Stop the CMS and any other writers, then make a consistent SQLite backup. Start the upgraded binary using a copy first. The first command that opens the database migrates it to v2 in one transaction. Check the public site and local revision history on the copy before using it as the active database. To go back to an older binary, stop the upgraded process and restore the pre-upgrade backup.
+Stop the CMS and any other writers, then make a consistent SQLite backup. Start the upgraded binary using a copy first. The first command that opens the database migrates it to the current schema in one transaction. Check the public site and local revision history on the copy before using it as the active database. To go back to an older binary, stop the upgraded process and restore the pre-upgrade backup.
+
+See the [editorial API guide](docs/editorial-api.md) for local account creation, login and Editor/Publisher permissions.
 
 See [how to contribute](CONTRIBUTING.md) and the [Apache License 2.0](LICENSE).
