@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use hnam_cms_rust::content;
+use hnam_cms_rust::{content, revisions};
 
 const SEED: u64 = 0x484e_414d;
 const BODY_BYTES: usize = 256;
@@ -118,7 +118,7 @@ fn env_usize(name: &str, default: usize) -> usize {
 }
 
 fn build_fixture(path: &Path, articles: usize) -> Result<Fixture> {
-    let connection = content::open_for_write(path)?;
+    let mut connection = content::open_for_write(path)?;
     let mut body_bytes: i64 = 0;
     let mut published_count: i64 = 0;
     for index in 0..articles {
@@ -126,9 +126,9 @@ fn build_fixture(path: &Path, articles: usize) -> Result<Fixture> {
         let title = format!("Article {index:05}");
         let body = body(index);
         body_bytes += body.len() as i64;
-        content::create_draft(&connection, &slug, &title, &body)?;
+        content::create_draft(&mut connection, &slug, &title, &body, Default::default())?;
         if index % 2 == 0 {
-            content::publish(&connection, &slug)?;
+            revisions::publish(&mut connection, &slug, None, None)?;
             published_count += 1;
         }
     }
