@@ -122,7 +122,20 @@ pub fn publish(
     } else {
         None
     };
-    let (article, draft, published, version): (i64, i64, Option<i64>, i64) = transaction.query_row(
+    let article = publish_in_transaction(&transaction, slug, target, actor, now()?)?;
+    crate::schedules::cancel_active(&transaction, article)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+pub(crate) fn publish_in_transaction(
+    tx: &Transaction<'_>,
+    slug: &str,
+    target: Option<(i64, i64)>,
+    actor: Option<i64>,
+    time: i64,
+) -> Result<i64> {
+    let (article, draft, published, version): (i64, i64, Option<i64>, i64) = tx.query_row(
         "SELECT id, draft_revision_id, published_revision_id, lock_version FROM articles WHERE slug = ?1",
         [slug],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -132,19 +145,17 @@ pub fn publish(
         ClientError::Conflict
     );
     if published == Some(draft) {
-        return Ok(());
+        return Ok(article);
     }
-    let time = now()?;
-    transaction.execute(
+    tx.execute(
         "UPDATE articles SET published_revision_id = ?1, published_at = ?2 WHERE id = ?3",
         params![draft, time, article],
     )?;
-    transaction.execute(
+    tx.execute(
         "INSERT INTO publication_events (article_id, revision_id, published_at, actor_id) VALUES (?1, ?2, ?3, ?4)",
         params![article, draft, time, actor],
     )?;
-    transaction.commit()?;
-    Ok(())
+    Ok(article)
 }
 
 /// Remove only the reviewed public revision and retain any newer draft.
@@ -191,6 +202,7 @@ pub fn unpublish(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![article, revision, version, user.id, now()?],
     )?;
+    crate::schedules::cancel_active(&tx, article)?;
     tx.commit()?;
     Ok(())
 }
