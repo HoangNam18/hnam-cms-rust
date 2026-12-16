@@ -6,10 +6,16 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 use crate::{auth::ClientError, revisions::append_revision};
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
-/// Schema version this build reads and writes; keep in sync with the editorial migration.
-pub const SCHEMA_VERSION: i64 = 4;
+/// Schema version this build reads and writes; keep in sync with the latest migration.
+pub const SCHEMA_VERSION: i64 = 5;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const REQUIRED_TABLES: [&str; 4] = ["articles", "article_revisions", "users", "sessions"];
+const REQUIRED_TABLES: [&str; 5] = [
+    "articles",
+    "article_revisions",
+    "article_withdrawals",
+    "users",
+    "sessions",
+];
 
 pub struct ArticleSummary {
     pub slug: String,
@@ -50,11 +56,14 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3 | SCHEMA_VERSION => (),
+        3..=SCHEMA_VERSION => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     if version < 4 {
         transaction.execute_batch(include_str!("editorial.sql"))?;
+    }
+    if version < 5 {
+        transaction.execute_batch(include_str!("withdrawals.sql"))?;
     }
     transaction.commit()?;
     Ok(connection)
