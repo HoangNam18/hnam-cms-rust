@@ -2,7 +2,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
-    Router,
+    Json, Router,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -48,6 +48,47 @@ impl TryFrom<ArticleSummary> for Summary {
     }
 }
 
+#[derive(Serialize)]
+struct ApiSummary {
+    slug: String,
+    title: String,
+    published_at: i64,
+}
+
+impl From<ArticleSummary> for ApiSummary {
+    fn from(article: ArticleSummary) -> Self {
+        Self {
+            slug: article.slug,
+            title: article.title,
+            published_at: article.published_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ApiArticle {
+    slug: String,
+    title: String,
+    published_at: i64,
+    body: String,
+}
+
+impl From<content::Article> for ApiArticle {
+    fn from(article: content::Article) -> Self {
+        Self {
+            slug: article.summary.slug,
+            title: article.summary.title,
+            published_at: article.summary.published_at,
+            body: article.body,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ApiError {
+    error: &'static str,
+}
+
 pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
@@ -85,6 +126,8 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         .route("/articles/{slug}", get(article))
         .route("/healthz", get(liveness))
         .route("/readyz", get(readiness))
+        .route("/api/v1/public/articles", get(public_api_index))
+        .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .with_state(Arc::new(Site {
             db: db.clone(),
             templates,
@@ -183,6 +226,54 @@ fn health_response(status: StatusCode, body: &'static str) -> Response {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         body,
+    )
+        .into_response()
+}
+
+async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
+    let db = site.db.clone();
+    match spawn_blocking(move || content::list_published(&db)).await {
+        Ok(Ok(articles)) => {
+            let articles: Vec<ApiSummary> = articles.into_iter().map(ApiSummary::from).collect();
+            ([(header::CACHE_CONTROL, "no-cache")], Json(articles)).into_response()
+        }
+        Ok(Err(error)) => api_server_error(error),
+        Err(error) => api_server_error(error),
+    }
+}
+
+async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
+    let db = site.db.clone();
+    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+        Ok(Ok(Some(article))) => (
+            [(header::CACHE_CONTROL, "no-cache")],
+            Json(ApiArticle::from(article)),
+        )
+            .into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            Json(ApiError {
+                error: "article not found",
+            }),
+        )
+            .into_response(),
+        Ok(Err(error)) => api_server_error(error),
+        Err(error) => api_server_error(error),
+    }
+}
+
+fn api_server_error(error: impl std::fmt::Display) -> Response {
+    eprintln!("serve API: {error}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(ApiError {
+            error: "internal server error",
+        }),
     )
         .into_response()
 }
