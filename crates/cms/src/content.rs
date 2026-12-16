@@ -52,6 +52,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         1 => {
+            transaction.execute_batch(include_str!("schema.sql"))?;
             transaction.execute_batch(include_str!("revisions.sql"))?;
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
