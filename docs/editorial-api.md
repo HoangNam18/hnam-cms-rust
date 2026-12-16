@@ -17,7 +17,7 @@ Mutations require an `Origin` header matching the configured origin. Local loopb
 
 Successful login sets an HttpOnly, SameSite=Strict cookie scoped to the API for up to 12 hours. An HTTPS origin adds the Secure flag. Each server process allows five failed or pending sign-ins per source IP in a one-minute window. A successful sign-in releases only its own slot. A full window returns 429 with `Retry-After: 60`. A busy password verifier returns 429 with `Retry-After: 1` without consuming an attempt. Behind a reverse proxy, clients share the proxy connection address. Forwarded headers do not change this address. API responses containing session or draft data use `Cache-Control: no-store`.
 
-Editor, Publisher and Administrator can create, read and edit shared drafts. Only Publisher and Administrator can publish through HTTP. The local publication CLI runs with the operator's filesystem privileges.
+Editor, Publisher and Administrator can create, read and edit shared drafts. Only Publisher and Administrator can publish or unpublish through HTTP. The local publication CLI runs with the operator's filesystem privileges.
 
 ## Endpoints
 
@@ -35,12 +35,15 @@ Send `Content-Type: application/json` for requests with a body. Article endpoint
 | GET `/api/v1/articles/{slug}/revisions` | | 200 with the same revision history |
 | PUT `/api/v1/articles/{slug}/draft` | `title`, `body`, `version`, optional `blocks` | 204 |
 | POST `/api/v1/articles/{slug}/publish` | `revision`, `version` | 204 |
+| POST `/api/v1/articles/{slug}/unpublish` | Live `revision`, current `version` | 204 |
 
 Save and publish requests use the `lock_version` from the history as `version`. Publish also requires the reviewed `draft_revision_id` as `revision`. Unauthorized sessions receive 401, insufficient permissions or an invalid origin receive 403, and an obsolete version or revision receives 409. Repeating an already applied publish with the same version and revision returns 204 and retains its original publication event.
 
+To unpublish, send the current `published_revision_id` as `revision` and the current `lock_version` as `version`. This removes the live page and listing, preserves the newest draft and advances the lock version. An immediate retry returns 204 without another event. A changed live revision or a later edit returns 409. Reload the history before publishing again.
+
 ## Browsing and editing
 
-The list shows ten articles per page, newest draft revision first. The first page is 1. `q` matches literal title text after trimming the query. SQLite folds ASCII case. Non-ASCII case and accents must match. Omit `state` for all articles, or pass `draft` (never published), `modified` (unpublished edits) or `published` (no pending edits). Listing and preview require a session and return `Cache-Control: no-store`. The preview ID must belong to the requested slug.
+The list shows ten articles per page, newest draft revision first. The first page is 1. `q` matches literal title text after trimming the query. SQLite folds ASCII case. Non-ASCII case and accents must match. Omit `state` for all articles, or pass `draft` (not currently public), `modified` (unpublished edits) or `published` (no pending edits). Listing and preview require a session and return `Cache-Control: no-store`. The preview ID must belong to the requested slug.
 
 To create or edit rich text, send `blocks` alongside a plain `body`. Each block is a paragraph, heading or bullet. Consecutive bullets form one list. Joining run text within each block and separating blocks with a newline must reproduce `body` exactly. A run can include `bold` and an absolute HTTP or HTTPS `href`. The server rejects unknown block types, unsupported links and mismatched text. The renderer escapes article text. A request without blocks saves a plain text revision.
 
@@ -66,4 +69,4 @@ For an article with more than 1,000 blocks or plain-text lines, both versions ap
 
 ## Database compatibility
 
-Back up existing SQLite data and try the upgraded executable on a copy first. Schema v4 adds the author and structured content to each new web revision. Existing accounts, sessions, publication records and plain text remain readable. Older revisions and local CLI writes have no attributed account. Restore the original backup before running an older executable.
+Back up existing SQLite data and try the upgraded executable on a copy first. Schema v5 adds `article_withdrawals` to record the withdrawn live revision, account, previous lock version and time in the same transaction. Schema v4 adds the author and structured content to each new web revision. Existing accounts, sessions, publication records and plain text remain readable. Older revisions and local CLI writes have no attributed account. Restore the original backup before running an older executable.

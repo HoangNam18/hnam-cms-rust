@@ -48,11 +48,14 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3 | 4 => (),
+        3..=5 => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     if version < 4 {
         transaction.execute_batch(include_str!("editorial.sql"))?;
+    }
+    if version < 5 {
+        transaction.execute_batch(include_str!("withdrawals.sql"))?;
     }
     transaction.commit()?;
     Ok(connection)
