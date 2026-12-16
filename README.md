@@ -82,6 +82,88 @@ cargo run --locked -- --db /path/to/cms-copy.db publish --slug draft-slug
 
 The Rust CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. Both CLIs store the schema version in `PRAGMA user_version`. Version 1 databases are also the migration input for later releases, so use a copy when moving a database between tools or versions.
 
+## Database and server settings
+
+Every command opens one SQLite database, and `serve` also binds one TCP address. Both settings can be set per invocation, so several isolated instances can run from the same checkout.
+
+### Flags and defaults
+
+| Flag | Applies to | Default | Purpose |
+| --- | --- | --- | --- |
+| `--db PATH` | every command, before the subcommand | `cms.db` | SQLite database file |
+| `--addr ADDR` | `serve` | `127.0.0.1:8098` | address the public site listens on |
+| `--slug SLUG` | `draft`, `publish` | required | article identifier |
+| `--title TITLE` | `draft` | required | article title |
+| `--file PATH` | `draft` | required | UTF-8 text file with the article body |
+
+Each flag also has a single-dash Go-style form such as `-db`, `-addr`, and `-slug`.
+
+### Database location
+
+`--db` is a global option, so it goes before the subcommand. The default is `cms.db` in the current working directory. Relative paths are resolved against the current working directory before the file is opened, so the database has a fixed absolute location even if the process changes directory later.
+
+To locate the database, either pass an absolute path or record the directory you start `cargo run` from and use the default file name there. Running from this repository root, the default database is `cms.db` in that same directory. `pwd` shows the directory, and `ls cms.db` confirms the file after the first command that opens it:
+
+```sh
+pwd
+# /home/me/hnam-cms-rust
+ls -l cms.db
+# -rw-r--r-- 1 me me 8192 cms.db
+```
+
+Passing `--db` with an absolute path makes the database location explicit on every command, which is the safer choice when several instances run at once.
+
+The database file and its schema are created automatically when the file is missing, or when an existing file reports `user_version` 0. The parent directory must already exist. Opening a database for writing migrates supported older schemas, including version 1, to the schema used by the executable. Use a backup copy when moving a database between versions. The literal string `:memory:` is treated as a normal file name, not as an in-memory database.
+
+### Testing the migration on a copy
+
+When making changes to your database schema or testing migrations, always work on a copy of your database file first. To test migration:
+
+```sh
+cp cms.db cms-copy.db
+cargo run --locked -- --db cms-copy.db serve
+```
+
+The CMS migrates the copy on opening and leaves the original available for rollback.
+
+### Editorial origin for proxied deployments
+
+When serving the editor behind an HTTPS reverse proxy, pass the browser-facing origin to `serve --origin`. The server uses it to validate editorial requests and secure session cookies. For example:
+
+```sh
+cargo run --locked -- serve --origin https://cms.example.org
+```
+
+### Server address and port
+
+`serve` listens on loopback at `127.0.0.1:8098` by default. Pass `--addr` to `serve` to use a different loopback port. Changing the port does not move or change the database; the settings are independent.
+
+```sh
+cargo run --locked -- --db /tmp/hnam-site/cms.db serve --addr 127.0.0.1:8099
+```
+
+If the requested address is already in use, startup fails instead of picking another port. Use port `0` to let the operating system choose a free loopback port. The actual URL is printed to standard error when the listener is ready:
+
+```
+Serving CMS at http://127.0.0.1:54321
+```
+
+### Running a second isolated instance
+
+Give each instance its own database file and its own loopback port. For example, from two terminals:
+
+```sh
+mkdir -p /tmp/hnam-a /tmp/hnam-b
+
+# First instance
+cargo run --locked -- --db /tmp/hnam-a/cms.db serve --addr 127.0.0.1:8098
+
+# Second instance
+cargo run --locked -- --db /tmp/hnam-b/cms.db serve --addr 127.0.0.1:8099
+```
+
+The first instance uses the database `/tmp/hnam-a/cms.db` and serves http://127.0.0.1:8098. The second uses `/tmp/hnam-b/cms.db` and serves http://127.0.0.1:8099. Drafts and published articles created with `--db /tmp/hnam-a/cms.db` do not appear on the second site, and vice versa. Stop each server with Ctrl-C.
+
 ## Edit in a browser
 
 Create an account with the [editorial guide](docs/editorial-api.md) using the same database as the server. Open [the editor](http://127.0.0.1:8098/admin/) and sign in. The executable includes the web interface and serves it locally.
