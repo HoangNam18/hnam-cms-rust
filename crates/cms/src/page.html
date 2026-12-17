@@ -13,17 +13,31 @@
     header, li { border-bottom: 1px solid #cacfc5; padding: .8rem 0; }
     ul { padding: 0; list-style: none; }
     time { display: block; font-size: .88rem; color: #4d605b; }
+    article { overflow-wrap: anywhere; }
+    article ul { padding-left: 1.4em; list-style: disc; }
+    article li { border: none; padding: .15em; }
+    article p, article h2, article li { white-space: pre-wrap; }
+    article p:empty { min-height: 1em; }
     .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
-  {% if article %}<header><a href="/">Tất cả bài viết</a></header>{% endif %}
+  {% macro runs(block) -%}
+    {% for run in block.runs %}{% if run.href %}<a href="{{ run.href }}" rel="noreferrer">{% endif %}{% if run.bold %}<strong>{{ run.text }}</strong>{% else %}{{ run.text }}{% endif %}{% if run.href %}</a>{% endif %}{% endfor %}
+  {%- endmacro %}
+  {% if preview %}<header>Bản xem trước</header>{% elif article %}<header><a href="/">Tất cả bài viết</a></header>{% endif %}
   <main>
     {% if article %}
-    <article lang="{{ article.language }}">
+    <article>
       <h1>{{ title }}</h1>
-      <time datetime="{{ article.day }}">{{ article.date_label }}</time>
-      <p class="body">{{ body }}</p>
+      {% if not preview %}<time datetime="{{ article.day }}">{{ article.date_label }}</time>{% endif %}
+      {% if blocks %}
+        {% for block in blocks %}
+          {% if block.kind == 'bullet' %}{% if loop.first or blocks[loop.index0 - 1].kind != 'bullet' %}<ul>{% endif %}<li>{{ runs(block) }}</li>{% if loop.last or blocks[loop.index].kind != 'bullet' %}</ul>{% endif %}
+          {% elif block.kind == 'heading' %}<h2>{{ runs(block) }}</h2>
+          {% else %}<p>{{ runs(block) }}</p>{% endif %}
+        {% endfor %}
+      {% else %}<p class="body">{{ body }}</p>{% endif %}
       {% if translations %}
       <nav class="translations" aria-label="Translations">
         <ul>

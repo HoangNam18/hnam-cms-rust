@@ -108,12 +108,12 @@ impl Drop for Server {
     }
 }
 
-fn get(address: &str, path: &str) -> (String, String) {
+fn request(address: &str, method: &str, path: &str) -> (String, String) {
     let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = String::new();
@@ -229,17 +229,12 @@ fn draft_accepts_all_flag_dash_and_equals_forms() {
     fs::write(&file, "content").unwrap();
     let stored = |db: &Path, slug: &str, title: &str| {
         let connection = Connection::open(db).unwrap();
-        let has_revisions: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master
-                  WHERE type = 'table' AND name = 'article_revisions')",
-                [],
-                |row| row.get(0),
-            )
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        // Only the revisions schema keeps article text in revisions; the
-        // translation writer keeps title/body on articles even at v3.
-        let (stored_slug, stored_title, body): (String, String, String) = if has_revisions {
+        // Schema v2 keeps article text in revisions, so follow the draft
+        // revision pointer instead of assuming articles still has title/body.
+        let (stored_slug, stored_title, body): (String, String, String) = if version >= 2 {
             connection
                 .query_row(
                     "SELECT a.slug, r.title, r.body
@@ -432,6 +427,26 @@ fn concurrent_first_open_initializes_once_for_two_servers() {
     }
 }
 
+fn get(address: &str, path: &str) -> (String, String) {
+    request(address, "GET", path)
+}
+
+fn head(address: &str, path: &str) -> (String, String) {
+    request(address, "HEAD", path)
+}
+
+fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}: ");
+    headers
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::trim)
+}
+
+fn status_line(headers: &str) -> &str {
+    headers.lines().next().unwrap()
+}
+
 #[test]
 fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
     let tmp = tempfile::tempdir().unwrap();
@@ -554,6 +569,80 @@ fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
 }
 
 #[test]
+fn head_matches_get_status_and_cache_headers_with_empty_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "Content for HEAD checks.").unwrap();
+    let (_server, address) = Server::start(&db);
+    for (slug, title) in [
+        ("head-published", "Published for HEAD"),
+        ("head-draft", "Draft for HEAD"),
+    ] {
+        success(cli(
+            &db,
+            &[
+                "draft",
+                "-slug",
+                slug,
+                "-title",
+                title,
+                "-file",
+                file.to_str().unwrap(),
+            ],
+        ));
+    }
+    success(cli(&db, &["publish", "--slug", "head-published"]));
+
+    // (path, expected status, expected Cache-Control)
+    for (path, status, cache_control) in [
+        ("/", "http/1.1 200", "no-cache"),
+        ("/articles/head-published", "http/1.1 200", "no-cache"),
+        ("/articles/head-draft", "http/1.1 404", "no-store"),
+    ] {
+        let (get_headers, get_body) = get(&address, path);
+        let (head_headers, head_body) = head(&address, path);
+        assert!(
+            status_line(&get_headers).starts_with(status),
+            "GET {path}: {}",
+            status_line(&get_headers)
+        );
+        assert_eq!(
+            status_line(&head_headers),
+            status_line(&get_headers),
+            "HEAD {path}"
+        );
+        assert_eq!(
+            header_value(&head_headers, "cache-control"),
+            Some(cache_control),
+            "HEAD {path}"
+        );
+        // Assert required headers are present in both responses before
+        // comparing them, so two missing values cannot compare equal.
+        for name in [
+            "cache-control",
+            "content-type",
+            "content-length",
+            "x-content-type-options",
+        ] {
+            let get_value = header_value(&get_headers, name);
+            let head_value = header_value(&head_headers, name);
+            assert!(
+                get_value.is_some_and(|value| !value.is_empty()),
+                "GET {path} missing required header {name}"
+            );
+            assert!(
+                head_value.is_some_and(|value| !value.is_empty()),
+                "HEAD {path} missing required header {name}"
+            );
+            assert_eq!(head_value, get_value, "HEAD {path} header {name}");
+        }
+        assert!(!get_body.is_empty(), "GET {path} should have a body");
+        assert!(head_body.is_empty(), "HEAD {path} should have no body");
+    }
+}
+
+#[test]
 fn rejects_invalid_articles_and_unknown_schema_versions() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
@@ -584,16 +673,73 @@ fn rejects_invalid_articles_and_unknown_schema_versions() {
         .query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0);
-    connection.pragma_update(None, "user_version", 4).unwrap();
+    connection.pragma_update(None, "user_version", 99).unwrap();
     let output = cli(&db, &["publish", "--slug", "good-slug"]);
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 4")
+        String::from_utf8_lossy(&output.stderr).contains("unsupported SQLite schema version 99")
     );
 }
 
 #[test]
-fn translations_share_identity_without_sharing_content_publication_or_drafts() {
+fn reads_go_version_one_database_copy_without_exposing_its_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let go_db = tmp.path().join("go-cms.db");
+    Connection::open(&go_db)
+        .unwrap()
+        .execute_batch(include_str!("fixtures/go_cli_v1.sql"))
+        .unwrap();
+    let copy = tmp.path().join("rust-cms.db");
+    fs::copy(&go_db, &copy).unwrap();
+
+    let (_server, address) = Server::start(&copy);
+    let (headers, index) = get(&address, "/");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(index.contains("/articles/go-published"));
+    assert!(!index.contains("Nháp từ Go"));
+
+    let (headers, page) = get(&address, "/articles/go-published");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(page.contains("Bài từ Go"));
+    assert!(page.contains("Bài đã xuất bản từ Go."));
+
+    let (headers, page) = get(&address, "/articles/go-draft");
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(headers.contains("cache-control: no-store"));
+    assert!(!page.contains("Nháp từ Go"));
+
+    success(cli(&copy, &["publish", "--slug", "go-draft"]));
+    let (_, index) = get(&address, "/");
+    assert!(index.contains("/articles/go-draft"));
+    assert!(index.contains("Nháp từ Go"));
+}
+
+#[test]
+fn preserves_go_style_flag_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "content").unwrap();
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "-slug=flag-values",
+            "-title",
+            "-slug",
+            "-file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    let connection = Connection::open(&db).unwrap();
+    let title: String = connection
+        .query_row("SELECT title FROM article_revisions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "-slug");
+}
+
+#[test]
+fn links_translations_independently_and_resolves_only_published_counterparts() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
     let vi_file = tmp.path().join("vi.txt");
@@ -601,7 +747,7 @@ fn translations_share_identity_without_sharing_content_publication_or_drafts() {
     let fr_file = tmp.path().join("fr.txt");
     fs::write(&vi_file, "Nội dung tiếng Việt riêng.").unwrap();
     fs::write(&en_file, "Independent English body.").unwrap();
-    fs::write(&fr_file, "Secret French draft body.").unwrap();
+    fs::write(&fr_file, "Secret French draft.").unwrap();
     let vi_file = vi_file.to_str().unwrap();
     let en_file = en_file.to_str().unwrap();
     let fr_file = fr_file.to_str().unwrap();
@@ -611,7 +757,7 @@ fn translations_share_identity_without_sharing_content_publication_or_drafts() {
         "--slug",
         "hello",
         "--title",
-        "Xin chào riêng",
+        "Xin chào",
         "--file",
         vi_file,
         "--language",
@@ -695,9 +841,6 @@ fn translations_share_identity_without_sharing_content_publication_or_drafts() {
     assert!(!page.contains("Independent English body."));
 
     success(cli(&db, &["publish", "--slug", "hello-en"]));
-    // The source slug must itself be published before a public counterpart
-    // is resolved: the Vietnamese source is still a draft, so its published
-    // English translation must not be exposed through it yet.
     assert!(
         !cli(&db, &["counterpart", "--slug", "hello", "--language", "en"])
             .status
@@ -755,7 +898,7 @@ fn translations_share_identity_without_sharing_content_publication_or_drafts() {
     let connection = Connection::open(&db).unwrap();
     let independently_published: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM articles WHERE translation_id = 'hello' AND published_at IS NOT NULL",
+            "SELECT COUNT(*) FROM articles WHERE translation_id = 'hello' AND published_revision_id IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -763,7 +906,9 @@ fn translations_share_identity_without_sharing_content_publication_or_drafts() {
     assert_eq!(independently_published, 2);
     let contents_are_independent: i64 = connection
         .query_row(
-            "SELECT COUNT(DISTINCT body) FROM articles WHERE translation_id = 'hello'",
+            "SELECT COUNT(DISTINCT r.body)
+             FROM articles a JOIN article_revisions r ON r.id = a.draft_revision_id
+             WHERE a.translation_id = 'hello'",
             [],
             |row| row.get(0),
         )
@@ -776,8 +921,6 @@ fn translations_share_identity_without_sharing_content_publication_or_drafts() {
 fn migrates_v1_database_with_multiple_unrelated_drafts_and_an_unpublished_translation() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
-    // Build a genuine pre-translation (user_version 1) database with several
-    // unrelated articles, mixing a published article and drafts.
     {
         let connection = Connection::open(&db).unwrap();
         connection
@@ -808,10 +951,6 @@ fn migrates_v1_database_with_multiple_unrelated_drafts_and_an_unpublished_transl
     let file = tmp.path().join("article.txt");
     fs::write(&file, "Delta body").unwrap();
     let file = file.to_str().unwrap();
-    // The first write through the new binary migrates the database. Several
-    // further unrelated drafts must be accepted: under the old unversioned
-    // schema the empty translation_id default would collide on the second
-    // unrelated article.
     for slug in ["delta", "epsilon", "zeta"] {
         success(cli(
             &db,
@@ -823,8 +962,7 @@ fn migrates_v1_database_with_multiple_unrelated_drafts_and_an_unpublished_transl
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
-        // Every pre-existing row was backfilled with its own stable identity.
+        assert_eq!(version, 6);
         let identities: Vec<(String, String, String)> = {
             let mut statement = connection
                 .prepare("SELECT slug, translation_id, language FROM articles ORDER BY slug")
@@ -847,7 +985,6 @@ fn migrates_v1_database_with_multiple_unrelated_drafts_and_an_unpublished_transl
         );
     }
 
-    // An unpublished translation of the migrated published article.
     success(cli(
         &db,
         &[
@@ -864,8 +1001,6 @@ fn migrates_v1_database_with_multiple_unrelated_drafts_and_an_unpublished_transl
             "alpha",
         ],
     ));
-    // Not resolvable while the English translation is unpublished, and not
-    // resolvable from the unrelated unpublished draft "beta" either.
     assert!(
         !cli(&db, &["counterpart", "--slug", "alpha", "--language", "en"])
             .status
@@ -895,58 +1030,84 @@ fn migrates_v1_database_with_multiple_unrelated_drafts_and_an_unpublished_transl
 }
 
 #[test]
-fn reads_go_version_one_database_copy_without_exposing_its_draft() {
-    let tmp = tempfile::tempdir().unwrap();
-    let go_db = tmp.path().join("go-cms.db");
-    Connection::open(&go_db)
-        .unwrap()
-        .execute_batch(include_str!("fixtures/go_cli_v1.sql"))
-        .unwrap();
-    let copy = tmp.path().join("rust-cms.db");
-    fs::copy(&go_db, &copy).unwrap();
-
-    let (_server, address) = Server::start(&copy);
-    let (headers, index) = get(&address, "/");
-    assert!(headers.starts_with("http/1.1 200"));
-    assert!(index.contains("/articles/go-published"));
-    assert!(!index.contains("Nháp từ Go"));
-
-    let (headers, page) = get(&address, "/articles/go-published");
-    assert!(headers.starts_with("http/1.1 200"));
-    assert!(page.contains("Bài từ Go"));
-    assert!(page.contains("Bài đã xuất bản từ Go."));
-
-    let (headers, page) = get(&address, "/articles/go-draft");
-    assert!(headers.starts_with("http/1.1 404"));
-    assert!(headers.contains("cache-control: no-store"));
-    assert!(!page.contains("Nháp từ Go"));
-
-    success(cli(&copy, &["publish", "--slug", "go-draft"]));
-    let (_, index) = get(&address, "/");
-    assert!(index.contains("/articles/go-draft"));
-    assert!(index.contains("Nháp từ Go"));
-}
-
-#[test]
-fn preserves_go_style_flag_values() {
+fn migrates_v5_database_to_v6_and_backfills_translation_identities() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
-    let file = tmp.path().join("article.txt");
-    fs::write(&file, "content").unwrap();
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch(include_str!("../src/schema.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/revisions.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/auth.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/editorial.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/withdrawals.sql"))
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO articles (slug) VALUES ('v5-one'), ('v5-two')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO article_revisions (article_id, title, body, created_at)
+                 VALUES (1, 'One', 'Body one', 1700000000),
+                        (2, 'Two', 'Body two', 1700000001)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE articles
+                 SET draft_revision_id = id,
+                     published_revision_id = CASE WHEN slug = 'v5-one' THEN id ELSE NULL END,
+                     published_at = CASE WHEN slug = 'v5-one' THEN 1700000000 ELSE NULL END",
+                [],
+            )
+            .unwrap();
+        let v: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(v, 5);
+    }
+
+    let file = tmp.path().join("en.txt");
+    fs::write(&file, "English body").unwrap();
     success(cli(
         &db,
         &[
             "draft",
-            "-slug=flag-values",
-            "-title",
-            "-slug",
-            "-file",
+            "--slug",
+            "v5-one-en",
+            "--title",
+            "One EN",
+            "--file",
             file.to_str().unwrap(),
+            "--language",
+            "en",
+            "--translation-id",
+            "v5-one",
         ],
     ));
+    success(cli(&db, &["publish", "--slug", "v5-one-en"]));
+
     let connection = Connection::open(&db).unwrap();
-    let title: String = connection
-        .query_row("SELECT title FROM articles", [], |row| row.get(0))
+    let v: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(title, "-slug");
+    assert_eq!(v, 6);
+    let output = cli(
+        &db,
+        &["counterpart", "--slug", "v5-one", "--language", "en"],
+    );
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/v5-one-en"));
 }

@@ -1,8 +1,8 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
-    Router,
+    Json, Router,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -13,13 +13,17 @@ use minijinja::{Environment, context};
 use serde::Serialize;
 use tokio::{net::TcpListener, task::spawn_blocking};
 
-use crate::content::{self, ArticleSummary};
+use crate::{
+    content::{self, ArticleSummary},
+    editorial,
+};
 
 const PAGE: &str = "page.html";
 
 struct Site {
     db: PathBuf,
     templates: Environment<'static>,
+    origin: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -49,21 +53,104 @@ impl TryFrom<ArticleSummary> for Summary {
     }
 }
 
-pub async fn serve(db: PathBuf, addr: &str) -> Result<()> {
+#[derive(Serialize)]
+struct ApiSummary {
+    slug: String,
+    title: String,
+    published_at: i64,
+}
+
+impl From<ArticleSummary> for ApiSummary {
+    fn from(article: ArticleSummary) -> Self {
+        Self {
+            slug: article.slug,
+            title: article.title,
+            published_at: article.published_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ApiArticle {
+    slug: String,
+    title: String,
+    published_at: i64,
+    body: String,
+}
+
+impl From<content::Article> for ApiArticle {
+    fn from(article: content::Article) -> Self {
+        Self {
+            slug: article.summary.slug,
+            title: article.summary.title,
+            published_at: article.summary.published_at,
+            body: article.body,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ApiError {
+    error: &'static str,
+}
+
+pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
-    let app = Router::new()
-        .route("/", get(index))
-        .route("/articles/{slug}", get(article))
-        .route("/articles/{slug}/translations/{language}", get(translation))
-        .with_state(Arc::new(Site { db, templates }));
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
-    eprintln!("Serving CMS at http://{}", listener.local_addr()?);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let address = listener.local_addr()?;
+    let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
+    let app = Router::new()
+        .route("/admin", get(shell))
+        .route("/admin/", get(shell))
+        .route(
+            "/admin/app.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../../../adminui/dist/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/admin/app.css",
+            get(|| async {
+                asset(
+                    "text/css; charset=utf-8",
+                    include_str!("../../../adminui/dist/app.css"),
+                )
+            }),
+        )
+        .route(
+            "/admin/licenses.txt",
+            get(|| async {
+                asset(
+                    "text/plain; charset=utf-8",
+                    include_str!("../../../adminui/dist/licenses.txt"),
+                )
+            }),
+        )
+        .route("/", get(index))
+        .route("/articles/{slug}", get(article))
+        .route("/articles/{slug}/translations/{language}", get(translation))
+        .route("/sitemap.xml", get(sitemap))
+        .route("/api/v1/public/articles", get(public_api_index))
+        .route("/api/v1/public/articles/{slug}", get(public_api_article))
+        .with_state(Arc::new(Site {
+            db: db.clone(),
+            templates,
+            origin: canonical_origin,
+        }));
+    let app = app.merge(crate::admin::routes(db, address, origin)?);
+    eprintln!("Serving CMS at http://{address}");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 
@@ -141,17 +228,21 @@ async fn render_published(site: &Site, article: content::Article) -> Response {
         Ok(Err(error)) => return server_error(error),
         Err(error) => return server_error(error),
     };
-    match Summary::try_from(article.summary) {
-        Ok(summary) => render(
+    match (
+        Summary::try_from(article.summary),
+        editorial::decode(article.blocks),
+    ) {
+        (Ok(summary), Ok(blocks)) => render(
             site,
             context! {
                 title => &summary.title,
                 article => &summary,
                 body => article.body,
+                blocks,
                 translations,
             },
         ),
-        Err(error) => server_error(error),
+        (Err(error), _) | (_, Err(error)) => server_error(error),
     }
 }
 
@@ -163,6 +254,87 @@ fn not_found() -> Response {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         "404 page not found\n",
+    )
+        .into_response()
+}
+
+async fn sitemap(State(site): State<Arc<Site>>) -> Response {
+    let Some(origin) = site.origin.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            "Public site origin is not configured.\n",
+        )
+            .into_response();
+    };
+    let db = site.db.clone();
+    match spawn_blocking(move || {
+        let articles = content::list_published(&db)?;
+        crate::sitemap::render(&origin, &articles)
+    })
+    .await
+    {
+        Ok(Ok(xml)) => (
+            [
+                (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            xml,
+        )
+            .into_response(),
+        Ok(Err(error)) => server_error(error),
+        Err(error) => server_error(error),
+    }
+}
+
+async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
+    let db = site.db.clone();
+    match spawn_blocking(move || content::list_published(&db)).await {
+        Ok(Ok(articles)) => {
+            let articles: Vec<ApiSummary> = articles.into_iter().map(ApiSummary::from).collect();
+            ([(header::CACHE_CONTROL, "no-cache")], Json(articles)).into_response()
+        }
+        Ok(Err(error)) => api_server_error(error),
+        Err(error) => api_server_error(error),
+    }
+}
+
+async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
+    let db = site.db.clone();
+    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+        Ok(Ok(Some(article))) => (
+            [(header::CACHE_CONTROL, "no-cache")],
+            Json(ApiArticle::from(article)),
+        )
+            .into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            Json(ApiError {
+                error: "article not found",
+            }),
+        )
+            .into_response(),
+        Ok(Err(error)) => api_server_error(error),
+        Err(error) => api_server_error(error),
+    }
+}
+
+fn api_server_error(error: impl std::fmt::Display) -> Response {
+    eprintln!("serve API: {error}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(ApiError {
+            error: "internal server error",
+        }),
     )
         .into_response()
 }
@@ -193,4 +365,26 @@ fn server_error(error: impl std::fmt::Display) -> Response {
         "Không thể tải trang.\n",
     )
         .into_response()
+}
+
+fn asset(media: &'static str, data: &'static str) -> Response {
+    ([(header::CONTENT_TYPE,media),(header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
+      (header::CONTENT_SECURITY_POLICY,"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'")], data).into_response()
+}
+
+async fn shell() -> Response {
+    asset(
+        "text/html; charset=utf-8",
+        include_str!("../../../adminui/dist/index.html"),
+    )
+}
+
+pub fn preview(article: editorial::Preview) -> Response {
+    let mut templates = Environment::new();
+    let data = context! {title=>article.title,body=>article.body,blocks=>article.blocks,article=>true,preview=>true};
+    match templates.add_template(PAGE,include_str!("page.html"))
+      .and_then(|()| templates.get_template(PAGE)?.render(data)) {
+        Ok(html)=>([(header::CONTENT_SECURITY_POLICY.as_str(),"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox"),("x-robots-tag","noindex")],Html(html)).into_response(),
+        Err(error)=>server_error(error),
+    }
 }

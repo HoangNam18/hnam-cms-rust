@@ -1,14 +1,14 @@
-use std::{
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 
+use crate::{auth::ClientError, revisions::append_revision};
+
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 pub const DEFAULT_LANGUAGE: &str = "vi";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const TRANSLATION_SCHEMA_VERSION: i64 = 6;
 
 pub struct ArticleSummary {
     pub slug: String,
@@ -21,6 +21,7 @@ pub struct ArticleSummary {
 pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
+    pub blocks: Option<String>,
 }
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
@@ -31,24 +32,27 @@ fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     Ok(connection)
 }
 
-/// Schema version after the shared translation migration (`translations.sql`).
-/// Version 2 is reserved for the revisions migration in PR #66, whose writer
-/// applies the same `translations.sql` on top of its v2 articles table.
-const TRANSLATION_SCHEMA_VERSION: i64 = 3;
-
 pub fn open_for_write(path: &Path) -> Result<Connection> {
     let mut connection = open(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match version {
         0 => {
             transaction.execute_batch(include_str!("schema.sql"))?;
-            apply_translation_migration(&transaction)?;
+            transaction.execute_batch(include_str!("revisions.sql"))?;
+            transaction.execute_batch(include_str!("auth.sql"))?;
         }
-        1 => apply_translation_migration(&transaction)?,
+        1 => {
+            transaction.execute_batch(include_str!("schema.sql"))?;
+            transaction.execute_batch(include_str!("revisions.sql"))?;
+            transaction.execute_batch(include_str!("auth.sql"))?;
+        }
+        2 => transaction.execute_batch(include_str!("auth.sql"))?,
+        3..=5 => (),
         TRANSLATION_SCHEMA_VERSION => {
             ensure!(
                 has_translation_columns(&transaction)?,
@@ -57,7 +61,22 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         }
         _ => bail!("unsupported SQLite schema version {version}"),
     }
+    if version < 4 {
+        transaction.execute_batch(include_str!("editorial.sql"))?;
+    }
+    if version < 5 {
+        transaction.execute_batch(include_str!("withdrawals.sql"))?;
+    }
+    if version < TRANSLATION_SCHEMA_VERSION {
+        apply_translation_migration(&transaction)?;
+    }
     transaction.commit()?;
+    Ok(connection)
+}
+
+pub fn open_admin(path: &Path) -> Result<Connection> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     Ok(connection)
 }
 
@@ -73,11 +92,12 @@ fn column_exists(connection: &Connection, column: &str) -> Result<bool> {
     Ok(false)
 }
 
+fn has_translation_columns(connection: &Connection) -> Result<bool> {
+    Ok(column_exists(connection, "language")? && column_exists(connection, "translation_id")?)
+}
+
 fn apply_translation_migration(connection: &Connection) -> Result<()> {
-    if column_exists(connection, "language")? && column_exists(connection, "translation_id")? {
-        // Database already touched by the pre-versioning code that added the
-        // columns at user_version 1: finish the same backfill and advance
-        // the version in this transaction instead of re-adding columns.
+    if has_translation_columns(connection)? {
         connection.execute(
             "UPDATE articles SET language = 'vi' WHERE language IS NULL OR language = ''",
             [],
@@ -94,11 +114,6 @@ fn apply_translation_migration(connection: &Connection) -> Result<()> {
         connection.pragma_update(None, "user_version", TRANSLATION_SCHEMA_VERSION)?;
         return Ok(());
     }
-    // Clean v1 (or, for the combined writer, v2) database: apply the shared
-    // migration file. It backfills translation_id from slug and advances
-    // user_version to TRANSLATION_SCHEMA_VERSION in the same transaction, so
-    // a pre-translation writer rejects the database instead of inserting
-    // unrelated articles with the empty translation_id default.
     connection.execute_batch(include_str!("translations.sql"))?;
     Ok(())
 }
@@ -133,50 +148,47 @@ fn normalize_language(language: &str) -> Result<String> {
     Ok(language)
 }
 
-pub fn create_draft(connection: &Connection, slug: &str, title: &str, body: &str) -> Result<()> {
-    create_draft_with_translation(connection, slug, title, body, DEFAULT_LANGUAGE, None)
-}
-
-pub fn create_draft_with_translation(
-    connection: &Connection,
+pub fn create_draft(
+    connection: &mut Connection,
     slug: &str,
     title: &str,
     body: &str,
+    meta: crate::editorial::Metadata,
+) -> Result<()> {
+    create_draft_with_translation(connection, slug, title, body, meta, DEFAULT_LANGUAGE, None)
+}
+
+pub fn create_draft_with_translation(
+    connection: &mut Connection,
+    slug: &str,
+    title: &str,
+    body: &str,
+    meta: crate::editorial::Metadata,
     language: &str,
     translation_id: Option<&str>,
 ) -> Result<()> {
-    ensure!(
-        valid_slug(slug),
-        "slug must have 1–120 lowercase ASCII letters or digits, with hyphens between words"
-    );
-    let title = title.trim();
-    ensure!(
-        !title.is_empty() && title.chars().count() <= 200,
-        "title must have 1–200 characters"
-    );
-    ensure!(
-        !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
-        "body must have 1 byte–1 MiB of UTF-8 text"
-    );
+    ensure!(valid_slug(slug), ClientError::Invalid);
+    let title = validate_text(title, body)?;
     let language = normalize_language(language)?;
     let translation_id = match translation_id {
         Some(translation_id) => {
             let translation_id = translation_id.trim();
             ensure!(
                 !translation_id.is_empty() && translation_id.chars().count() <= 120,
-                "translation id must have 1–120 characters"
+                "translation id must have 1-120 characters"
             );
             translation_id.to_owned()
         }
         None => slug.to_owned(),
     };
-    let slug_in_use: bool = connection.query_row(
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let slug_in_use: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM articles WHERE slug = ?1)",
         [slug],
         |row| row.get(0),
     )?;
-    ensure!(!slug_in_use, "slug already in use");
-    let translation_language_in_use: bool = connection.query_row(
+    ensure!(!slug_in_use, ClientError::Conflict);
+    let translation_language_in_use: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM articles WHERE translation_id = ?1 AND language = ?2)",
         params![translation_id, language],
         |row| row.get(0),
@@ -185,24 +197,36 @@ pub fn create_draft_with_translation(
         !translation_language_in_use,
         "translation already has an article in language {language}"
     );
-    let rows = connection.execute(
-        "INSERT INTO articles (slug, title, body, language, translation_id)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+    let rows = transaction.execute(
+        "INSERT INTO articles (slug, language, translation_id)
+         VALUES (?1, ?2, ?3)
          ON CONFLICT (slug) DO NOTHING",
-        params![slug, title, body, language, translation_id],
+        params![slug, language, translation_id],
     )?;
-    ensure!(rows == 1, "slug already in use");
+    ensure!(rows == 1, ClientError::Conflict);
+    append_revision(
+        &transaction,
+        transaction.last_insert_rowid(),
+        title,
+        body,
+        false,
+        &meta,
+    )?;
+    transaction.commit()?;
     Ok(())
 }
 
-pub fn publish(connection: &Connection, slug: &str) -> Result<()> {
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    let rows = connection.execute(
-        "UPDATE articles SET published_at = COALESCE(published_at, ?1) WHERE slug = ?2",
-        params![now, slug],
-    )?;
-    ensure!(rows == 1, "article not found");
-    Ok(())
+pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+    let title = title.trim();
+    ensure!(
+        !title.is_empty() && title.chars().count() <= 200,
+        ClientError::Invalid
+    );
+    ensure!(
+        !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
+        ClientError::Invalid
+    );
+    Ok(title)
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
@@ -215,18 +239,24 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
     })
 }
 
-fn has_translation_columns(connection: &Connection) -> Result<bool> {
-    Ok(column_exists(connection, "language")? && column_exists(connection, "translation_id")?)
+fn read_article(row: &Row<'_>) -> rusqlite::Result<Article> {
+    Ok(Article {
+        summary: summary(row)?,
+        body: row.get(5)?,
+        blocks: row.get(6)?,
+    })
 }
 
 pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let query = if has_translation_columns(&connection)? {
-        "SELECT slug, title, published_at, language, translation_id FROM articles
-         WHERE published_at IS NOT NULL ORDER BY published_at DESC, slug"
+        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug"
     } else {
-        "SELECT slug, title, published_at, 'vi' AS language, slug AS translation_id FROM articles
-         WHERE published_at IS NOT NULL ORDER BY published_at DESC, slug"
+        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug"
     };
     let mut query = connection.prepare(query)?;
     Ok(query
@@ -234,25 +264,24 @@ pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn read_article(row: &Row<'_>) -> rusqlite::Result<Article> {
-    Ok(Article {
-        summary: summary(row)?,
-        body: row.get(5)?,
-    })
-}
-
 pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let query = if has_translation_columns(&connection)? {
-        "SELECT slug, title, published_at, language, translation_id, body FROM articles
-         WHERE slug = ?1 AND published_at IS NOT NULL"
+        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id, r.body, r.blocks
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.slug = ?1"
     } else {
-        "SELECT slug, title, published_at, 'vi' AS language, slug AS translation_id, body FROM articles
-         WHERE slug = ?1 AND published_at IS NOT NULL"
+        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.slug = ?1"
     };
     Ok(connection
         .query_row(query, [slug], read_article)
         .optional()?)
+}
+
+fn read_language(language: &str) -> String {
+    language.trim().to_ascii_lowercase()
 }
 
 fn article_by_translation_id(
@@ -261,19 +290,17 @@ fn article_by_translation_id(
     language: &str,
 ) -> Result<Option<Article>> {
     let query = if has_translation_columns(connection)? {
-        "SELECT slug, title, published_at, language, translation_id, body FROM articles
-         WHERE translation_id = ?1 AND language = ?2 AND published_at IS NOT NULL"
+        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id, r.body, r.blocks
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.translation_id = ?1 AND a.language = ?2 AND a.published_revision_id IS NOT NULL"
     } else {
-        "SELECT slug, title, published_at, 'vi' AS language, slug AS translation_id, body FROM articles
-         WHERE slug = ?1 AND ?2 = 'vi' AND published_at IS NOT NULL"
+        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.slug = ?1 AND ?2 = 'vi' AND a.published_revision_id IS NOT NULL"
     };
     Ok(connection
         .query_row(query, params![translation_id, language], read_article)
         .optional()?)
-}
-
-fn read_language(language: &str) -> String {
-    language.trim().to_ascii_lowercase()
 }
 
 pub fn find_counterpart(path: &Path, slug: &str, language: &str) -> Result<Option<Article>> {
@@ -282,8 +309,9 @@ pub fn find_counterpart(path: &Path, slug: &str, language: &str) -> Result<Optio
     if !has_translation_columns(&connection)? {
         return connection
             .query_row(
-                "SELECT slug, title, published_at, 'vi' AS language, slug AS translation_id, body FROM articles
-                 WHERE slug = ?1 AND ?2 = 'vi' AND published_at IS NOT NULL",
+                "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks
+                 FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+                 WHERE a.slug = ?1 AND ?2 = 'vi' AND a.published_revision_id IS NOT NULL",
                 params![slug, language],
                 read_article,
             )
@@ -295,7 +323,8 @@ pub fn find_counterpart(path: &Path, slug: &str, language: &str) -> Result<Optio
     // draft has been published.
     let translation_id: Option<String> = connection
         .query_row(
-            "SELECT translation_id FROM articles WHERE slug = ?1 AND published_at IS NOT NULL",
+            "SELECT translation_id FROM articles
+             WHERE slug = ?1 AND published_revision_id IS NOT NULL",
             [slug],
             |row| row.get(0),
         )
@@ -321,15 +350,17 @@ pub fn find_counterpart_by_translation_id(
 pub fn published_translations(path: &Path, slug: &str) -> Result<Vec<ArticleSummary>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let query = if has_translation_columns(&connection)? {
-        "SELECT slug, title, published_at, language, translation_id FROM articles
-         WHERE translation_id = (SELECT translation_id FROM articles WHERE slug = ?1
-                                   AND published_at IS NOT NULL)
-           AND published_at IS NOT NULL
-         ORDER BY language, slug"
+        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.translation_id = (SELECT translation_id FROM articles WHERE slug = ?1
+                                     AND published_revision_id IS NOT NULL)
+           AND a.published_revision_id IS NOT NULL
+         ORDER BY a.language, a.slug"
     } else {
-        "SELECT slug, title, published_at, 'vi' AS language, slug AS translation_id FROM articles
-         WHERE slug = ?1 AND published_at IS NOT NULL
-         ORDER BY slug"
+        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.slug = ?1 AND a.published_revision_id IS NOT NULL
+         ORDER BY a.slug"
     };
     let mut query = connection.prepare(query)?;
     Ok(query
@@ -346,9 +377,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = tmp.path().join("cms.db");
         {
-            let connection = open_for_write(&db).unwrap();
-            create_draft(&connection, "hello", "Hello", "Body").unwrap();
-            publish(&connection, "hello").unwrap();
+            let mut connection = open_for_write(&db).unwrap();
+            create_draft(&mut connection, "hello", "Hello", "Body", Default::default()).unwrap();
+            crate::revisions::publish(&mut connection, "hello", None, None).unwrap();
         }
         let article = find_counterpart_by_translation_id(&db, "hello", DEFAULT_LANGUAGE)
             .unwrap()
