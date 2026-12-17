@@ -156,11 +156,15 @@ mod tests {
                 slug: "second-post".to_owned(),
                 title: "Second".to_owned(),
                 published_at: 1_700_000_200,
+                language: "vi".to_owned(),
+                translation_id: "second-post".to_owned(),
             },
             ArticleSummary {
                 slug: "first-post".to_owned(),
                 title: "First".to_owned(),
                 published_at: 1_700_000_100,
+                language: "vi".to_owned(),
+                translation_id: "first-post".to_owned(),
             },
         ];
         let xml = render("https://example.com", &articles).unwrap();

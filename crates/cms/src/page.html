@@ -38,6 +38,15 @@
           {% else %}<p>{{ runs(block) }}</p>{% endif %}
         {% endfor %}
       {% else %}<p class="body">{{ body }}</p>{% endif %}
+      {% if translations %}
+      <nav class="translations" aria-label="Translations">
+        <ul>
+        {% for item in translations %}
+          <li><a href="/articles/{{ item.slug }}" hreflang="{{ item.language }}">{{ item.language }}</a></li>
+        {% endfor %}
+        </ul>
+      </nav>
+      {% endif %}
     </article>
     {% else %}
     <h1>Bài viết</h1>

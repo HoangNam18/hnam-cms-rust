@@ -44,6 +44,10 @@ enum Command {
         title: String,
         #[arg(long, allow_hyphen_values = true)]
         file: PathBuf,
+        #[arg(long, allow_hyphen_values = true, default_value = content::DEFAULT_LANGUAGE)]
+        language: String,
+        #[arg(long, allow_hyphen_values = true)]
+        translation_id: Option<String>,
     },
     /// Publish an article by slug.
     Publish {
@@ -69,6 +73,13 @@ enum Command {
     Revisions {
         #[arg(long, allow_hyphen_values = true)]
         slug: String,
+    },
+    /// Find a published counterpart by language.
+    Counterpart {
+        #[arg(long, allow_hyphen_values = true)]
+        slug: String,
+        #[arg(long, allow_hyphen_values = true)]
+        language: String,
     },
     /// Manage local editorial accounts.
     User {
@@ -110,6 +121,8 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "slug"
                     | "title"
                     | "file"
+                    | "language"
+                    | "translation-id"
                     | "revision"
                     | "version"
                     | "origin"
@@ -143,15 +156,28 @@ fn run(cli: Cli) -> Result<()> {
             drop(content::open_for_write(&db)?);
             tokio::runtime::Runtime::new()?.block_on(site::serve(db, &addr, origin.as_deref()))?;
         }
-        Command::Draft { slug, title, file } => {
+        Command::Draft {
+            slug,
+            title,
+            file,
+            language,
+            translation_id,
+        } => {
             let body = read_body(&file)?;
-            content::create_draft(
-                &mut content::open_for_write(&db)?,
-                &slug,
-                &title,
-                &body,
-                Default::default(),
-            )?;
+            let mut connection = content::open_for_write(&db)?;
+            if translation_id.is_none() && language == content::DEFAULT_LANGUAGE {
+                content::create_draft(&mut connection, &slug, &title, &body, Default::default())?;
+            } else {
+                content::create_draft_with_translation(
+                    &mut connection,
+                    &slug,
+                    &title,
+                    &body,
+                    Default::default(),
+                    &language,
+                    translation_id.as_deref(),
+                )?;
+            }
             println!("Saved draft {slug}");
         }
         Command::Publish {
@@ -186,6 +212,12 @@ fn run(cli: Cli) -> Result<()> {
         Command::Revisions { slug } => {
             let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
             println!("{}", serde_json::to_string(&history)?);
+        }
+        Command::Counterpart { slug, language } => {
+            drop(content::open_for_write(&db)?);
+            let article = content::find_counterpart(&db, &slug, &language)?
+                .with_context(|| format!("no published counterpart in language {language}"))?;
+            println!("Published at /articles/{}", article.summary.slug);
         }
         Command::User { action } => {
             let mut connection = content::open_for_write(&db)?;

@@ -32,6 +32,8 @@ struct Summary {
     title: String,
     day: String,
     date_label: String,
+    language: String,
+    translation_id: String,
 }
 
 impl TryFrom<ArticleSummary> for Summary {
@@ -45,6 +47,8 @@ impl TryFrom<ArticleSummary> for Summary {
             title: article.title,
             day: date.format("%Y-%m-%d").to_string(),
             date_label: date.format("%d/%m/%Y").to_string(),
+            language: article.language,
+            translation_id: article.translation_id,
         })
     }
 }
@@ -130,6 +134,7 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         )
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
+        .route("/articles/{slug}/translations/{language}", get(translation))
         .route("/sitemap.xml", get(sitemap))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
@@ -184,28 +189,73 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
 async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
     let db = site.db.clone();
     match spawn_blocking(move || content::get_published(&db, &slug)).await {
-        Ok(Ok(Some(article))) => match (
-            Summary::try_from(article.summary),
-            editorial::decode(article.blocks),
-        ) {
-            (Ok(summary), Ok(blocks)) => render(
-                &site,
-                context! {title => &summary.title, article => &summary, body => article.body, blocks},
-            ),
-            (Err(error), _) | (_, Err(error)) => server_error(error),
-        },
-        Ok(Ok(None)) => (
-            StatusCode::NOT_FOUND,
-            [
-                (header::CACHE_CONTROL, "no-store"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            "404 page not found\n",
-        )
-            .into_response(),
+        Ok(Ok(Some(article))) => render_published(&site, article).await,
+        Ok(Ok(None)) => not_found(),
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
     }
+}
+
+async fn translation(
+    State(site): State<Arc<Site>>,
+    Path((slug, language)): Path<(String, String)>,
+) -> Response {
+    let db = site.db.clone();
+    match spawn_blocking(move || content::find_counterpart(&db, &slug, &language)).await {
+        Ok(Ok(Some(article))) => render_published(&site, article).await,
+        Ok(Ok(None)) => not_found(),
+        Ok(Err(error)) => server_error(error),
+        Err(error) => server_error(error),
+    }
+}
+
+async fn render_published(site: &Site, article: content::Article) -> Response {
+    let slug = article.summary.slug.clone();
+    let db = site.db.clone();
+    let translation_slug = slug.clone();
+    let translations = match spawn_blocking(move || {
+        content::published_translations(&db, &translation_slug)?
+            .into_iter()
+            .map(Summary::try_from)
+            .collect::<Result<Vec<_>>>()
+    })
+    .await
+    {
+        Ok(Ok(translations)) => translations
+            .into_iter()
+            .filter(|item| item.slug != slug)
+            .collect::<Vec<_>>(),
+        Ok(Err(error)) => return server_error(error),
+        Err(error) => return server_error(error),
+    };
+    match (
+        Summary::try_from(article.summary),
+        editorial::decode(article.blocks),
+    ) {
+        (Ok(summary), Ok(blocks)) => render(
+            site,
+            context! {
+                title => &summary.title,
+                article => &summary,
+                body => article.body,
+                blocks,
+                translations,
+            },
+        ),
+        (Err(error), _) | (_, Err(error)) => server_error(error),
+    }
+}
+
+fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        "404 page not found\n",
+    )
+        .into_response()
 }
 
 async fn sitemap(State(site): State<Arc<Site>>) -> Response {
