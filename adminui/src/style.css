@@ -482,6 +482,34 @@ aside h2 {
 .settings small {
   margin-top: 8px;
 }
+.settings .withdraw {
+  width: 100%;
+  margin-top: 18px;
+  color: #8c3825;
+}
+.withdrawal {
+  width: min(92vw, 460px);
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.withdrawal strong {
+  display: block;
+  margin: 18px 0 4px;
+}
+.withdrawal p {
+  margin-top: 16px;
+}
+.withdrawal .row {
+  flex-wrap: wrap;
+  padding: 22px 0 0;
+  justify-content: flex-end;
+}
+.withdrawal button.primary {
+  background: #95391e;
+}
+.withdrawal button.primary:not(:disabled):hover {
+  background: #7c2c16;
+}
 .compare-button {
   width: 100%;
   margin-bottom: 8px;

@@ -5,6 +5,7 @@ mod editorial;
 mod import;
 mod revisions;
 mod site;
+mod sitemap;
 
 use std::{
     env,
@@ -161,7 +162,7 @@ fn run(cli: Cli) -> Result<()> {
                 &body,
                 Default::default(),
             )?;
-            println!("Đã lưu bản nháp {slug}");
+            println!("Saved draft {slug}");
         }
         Command::Publish {
             slug,
@@ -174,7 +175,7 @@ fn run(cli: Cli) -> Result<()> {
                 revision.zip(version),
                 None,
             )?;
-            println!("Bài viết đã xuất bản tại /articles/{slug}");
+            println!("Published article at /articles/{slug}");
         }
         Command::ImportDryRun { file, media_dir } => {
             let export = std::fs::read_to_string(&file).context("read Joomla export file")?;
