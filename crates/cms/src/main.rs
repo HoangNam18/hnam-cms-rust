@@ -4,6 +4,7 @@ mod content;
 mod editorial;
 mod revisions;
 mod site;
+mod sitemap;
 
 use std::{
     env,

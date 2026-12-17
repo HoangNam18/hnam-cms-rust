@@ -23,6 +23,7 @@ const PAGE: &str = "page.html";
 struct Site {
     db: PathBuf,
     templates: Environment<'static>,
+    origin: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -92,6 +93,11 @@ struct ApiError {
 pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
+    let listener = TcpListener::bind(addr)
+        .await
+        .context("listen for HTTP requests")?;
+    let address = listener.local_addr()?;
+    let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
     let app = Router::new()
         .route("/admin", get(shell))
         .route("/admin/", get(shell))
@@ -124,6 +130,7 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         )
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
+        .route("/sitemap.xml", get(sitemap))
         .route("/healthz", get(liveness))
         .route("/readyz", get(readiness))
         .route("/api/v1/public/articles", get(public_api_index))
@@ -131,11 +138,8 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         .with_state(Arc::new(Site {
             db: db.clone(),
             templates,
+            origin: canonical_origin,
         }));
-    let listener = TcpListener::bind(addr)
-        .await
-        .context("listen for HTTP requests")?;
-    let address = listener.local_addr()?;
     let app = app.merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
     axum::serve(
@@ -230,6 +234,38 @@ fn health_response(status: StatusCode, body: &'static str) -> Response {
         .into_response()
 }
 
+async fn sitemap(State(site): State<Arc<Site>>) -> Response {
+    let Some(origin) = site.origin.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            "Public site origin is not configured.\n",
+        )
+            .into_response();
+    };
+    let db = site.db.clone();
+    match spawn_blocking(move || {
+        let articles = content::list_published(&db)?;
+        crate::sitemap::render(&origin, &articles)
+    })
+    .await
+    {
+        Ok(Ok(xml)) => (
+            [
+                (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            xml,
+        )
+            .into_response(),
+        Ok(Err(error)) => server_error(error),
+        Err(error) => server_error(error),
+    }
+}
 async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
     let db = site.db.clone();
     match spawn_blocking(move || content::list_published(&db)).await {
