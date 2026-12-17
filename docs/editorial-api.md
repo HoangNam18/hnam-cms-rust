@@ -70,3 +70,23 @@ For an article with more than 1,000 blocks or plain-text lines, both versions ap
 ## Database compatibility
 
 Back up existing SQLite data and try the upgraded executable on a copy first. Schema v5 adds `article_withdrawals` to record the withdrawn live revision, account, previous lock version and time in the same transaction. Schema v4 adds the author and structured content to each new web revision. Existing accounts, sessions, publication records and plain text remain readable. Older revisions and local CLI writes have no attributed account. Restore the original backup before running an older executable.
+
+## Scheduled publication
+
+The existing same-origin and session rules apply. Editors can view schedule
+status. A Publisher or Administrator can schedule or cancel an exact revision.
+
+- `GET /api/v1/articles/{slug}/schedule` returns the latest job or JSON `null`.
+- `PUT /api/v1/articles/{slug}/schedule` accepts `revision`, `version`, and
+  `run_at` as an RFC 3339 timestamp with an explicit offset. A new schedule
+  replaces the active schedule for the article. This returns the new job.
+- `DELETE /api/v1/articles/{slug}/schedule/{id}` cancels the specified active
+  schedule and returns 204. A replaced or completed job returns 409.
+
+Jobs return `id`, `revision`, `due_at` (UTC Unix seconds), `status`, `attempts`,
+and `last_error`. Refresh the schedule panel to see the worker outcome.
+
+Run `CMS -db cms.db worker` alongside the server. Use `worker --once` for a
+single poll or `worker --status` for pending/running/failed counts, retries,
+and the oldest due timestamp. Back up the SQLite database before upgrading.
+Both server and worker must support schema v6 before sharing the upgraded file.
