@@ -131,6 +131,8 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
         .route("/sitemap.xml", get(sitemap))
+        .route("/healthz", get(liveness))
+        .route("/readyz", get(readiness))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .with_state(Arc::new(Site {
@@ -208,6 +210,30 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
     }
 }
 
+async fn liveness() -> Response {
+    health_response(StatusCode::OK, "ok\n")
+}
+
+async fn readiness(State(site): State<Arc<Site>>) -> Response {
+    let db = site.db.clone();
+    match spawn_blocking(move || content::check_readiness(&db)).await {
+        Ok(Ok(())) => health_response(StatusCode::OK, "ready\n"),
+        _ => health_response(StatusCode::SERVICE_UNAVAILABLE, "not ready\n"),
+    }
+}
+
+fn health_response(status: StatusCode, body: &'static str) -> Response {
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 async fn sitemap(State(site): State<Arc<Site>>) -> Response {
     let Some(origin) = site.origin.clone() else {
         return (
@@ -240,7 +266,6 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
         Err(error) => server_error(error),
     }
 }
-
 async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
     let db = site.db.clone();
     match spawn_blocking(move || content::list_published(&db)).await {

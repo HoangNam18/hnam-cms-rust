@@ -682,6 +682,62 @@ fn rejects_invalid_articles_and_unknown_schema_versions() {
 }
 
 #[test]
+fn losing_database_access_fails_readiness_but_not_liveness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let (_server, address) = Server::start(&db);
+
+    let (headers, body) = get(&address, "/healthz");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert_eq!(body, "ok\n");
+    let (headers, body) = get(&address, "/readyz");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert!(headers.contains("cache-control: no-store"));
+    assert_eq!(body, "ready\n");
+
+    // Stop access to the database while the server keeps running.
+    fs::remove_file(&db).unwrap();
+
+    let (headers, body) = get(&address, "/readyz");
+    assert!(headers.starts_with("http/1.1 503"), "{headers}");
+    assert_eq!(body, "not ready\n");
+    let (headers, body) = get(&address, "/healthz");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert_eq!(body, "ok\n");
+    // The server is still responsive on the other routes too.
+    let (headers, _) = get(&address, "/");
+    assert!(headers.starts_with("http/1.1 500"), "{headers}");
+}
+
+#[test]
+fn readiness_requires_required_tables_but_liveness_does_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let initialized = tmp.path().join("initialized.db");
+    {
+        let (_server, address) = Server::start(&db);
+        // An initialized database at the supported schema version is ready.
+        let (headers, body) = get(&address, "/readyz");
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+        assert_eq!(body, "ready\n");
+        fs::copy(&db, &initialized).unwrap();
+    }
+    let damaged = tmp.path().join("damaged.db");
+    fs::copy(&initialized, &damaged).unwrap();
+    {
+        let connection = Connection::open(&damaged).unwrap();
+        connection.execute_batch("DROP TABLE articles").unwrap();
+    }
+    let (_server, address) = Server::start(&damaged);
+    let (headers, body) = get(&address, "/healthz");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert_eq!(body, "ok\n");
+    let (headers, body) = get(&address, "/readyz");
+    assert!(headers.starts_with("http/1.1 503"), "{headers}");
+    assert_eq!(body, "not ready\n");
+}
+
+#[test]
 fn reads_go_version_one_database_copy_without_exposing_its_draft() {
     let tmp = tempfile::tempdir().unwrap();
     let go_db = tmp.path().join("go-cms.db");
