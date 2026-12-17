@@ -140,14 +140,19 @@ impl Drop for Server {
     }
 }
 
-fn get(address: &str, path: &str) -> (String, String) {
-    request(address, path, &[])
+fn request(address: &str, method: &str, path: &str) -> (String, String) {
+    request_with_headers(address, method, path, &[])
 }
 
-fn request(address: &str, path: &str, headers: &[&str]) -> (String, String) {
+fn request_with_headers(
+    address: &str,
+    method: &str,
+    path: &str,
+    headers: &[&str],
+) -> (String, String) {
     let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
-    let mut head = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     for header in headers {
         head.push_str(header);
         head.push_str("\r\n");
@@ -465,6 +470,26 @@ fn concurrent_first_open_initializes_once_for_two_servers() {
     }
 }
 
+fn get(address: &str, path: &str) -> (String, String) {
+    request(address, "GET", path)
+}
+
+fn head(address: &str, path: &str) -> (String, String) {
+    request(address, "HEAD", path)
+}
+
+fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}: ");
+    headers
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::trim)
+}
+
+fn status_line(headers: &str) -> &str {
+    headers.lines().next().unwrap()
+}
+
 #[test]
 fn publishes_without_exposing_drafts_and_keeps_data_after_restart() {
     let tmp = tempfile::tempdir().unwrap();
@@ -584,6 +609,80 @@ fn index_orders_tied_publication_times_by_slug_and_hides_drafts() {
     assert!(!index.contains("/articles/draft-only"));
     assert!(!index.contains("Private headline"));
     drop(server);
+}
+
+#[test]
+fn head_matches_get_status_and_cache_headers_with_empty_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "Content for HEAD checks.").unwrap();
+    let (_server, address) = Server::start(&db);
+    for (slug, title) in [
+        ("head-published", "Published for HEAD"),
+        ("head-draft", "Draft for HEAD"),
+    ] {
+        success(cli(
+            &db,
+            &[
+                "draft",
+                "-slug",
+                slug,
+                "-title",
+                title,
+                "-file",
+                file.to_str().unwrap(),
+            ],
+        ));
+    }
+    success(cli(&db, &["publish", "--slug", "head-published"]));
+
+    // (path, expected status, expected Cache-Control)
+    for (path, status, cache_control) in [
+        ("/", "http/1.1 200", "no-cache"),
+        ("/articles/head-published", "http/1.1 200", "no-cache"),
+        ("/articles/head-draft", "http/1.1 404", "no-store"),
+    ] {
+        let (get_headers, get_body) = get(&address, path);
+        let (head_headers, head_body) = head(&address, path);
+        assert!(
+            status_line(&get_headers).starts_with(status),
+            "GET {path}: {}",
+            status_line(&get_headers)
+        );
+        assert_eq!(
+            status_line(&head_headers),
+            status_line(&get_headers),
+            "HEAD {path}"
+        );
+        assert_eq!(
+            header_value(&head_headers, "cache-control"),
+            Some(cache_control),
+            "HEAD {path}"
+        );
+        // Assert required headers are present in both responses before
+        // comparing them, so two missing values cannot compare equal.
+        for name in [
+            "cache-control",
+            "content-type",
+            "content-length",
+            "x-content-type-options",
+        ] {
+            let get_value = header_value(&get_headers, name);
+            let head_value = header_value(&head_headers, name);
+            assert!(
+                get_value.is_some_and(|value| !value.is_empty()),
+                "GET {path} missing required header {name}"
+            );
+            assert!(
+                head_value.is_some_and(|value| !value.is_empty()),
+                "HEAD {path} missing required header {name}"
+            );
+            assert_eq!(head_value, get_value, "HEAD {path} header {name}");
+        }
+        assert!(!get_body.is_empty(), "GET {path} should have a body");
+        assert!(head_body.is_empty(), "HEAD {path} should have no body");
+    }
 }
 
 #[test]
@@ -729,8 +828,9 @@ fn logs_requests_without_exposing_body_or_credentials() {
     let canary_query = "canary-query-7f3a";
     let canary_cookie = "canary-cookie-7f3a";
     let canary_auth = "canary-auth-7f3a";
-    let (headers, _) = request(
+    let (headers, _) = request_with_headers(
         &address,
+        "GET",
         &format!("{path}?token={canary_query}"),
         &[
             &format!("Cookie: session={canary_cookie}"),

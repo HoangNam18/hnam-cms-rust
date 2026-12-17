@@ -4,6 +4,7 @@ mod content;
 mod editorial;
 mod revisions;
 mod site;
+mod sitemap;
 
 use std::{
     env,
@@ -151,7 +152,7 @@ fn run(cli: Cli) -> Result<()> {
                 &body,
                 Default::default(),
             )?;
-            println!("Đã lưu bản nháp {slug}");
+            println!("Saved draft {slug}");
         }
         Command::Publish {
             slug,
@@ -164,7 +165,7 @@ fn run(cli: Cli) -> Result<()> {
                 revision.zip(version),
                 None,
             )?;
-            println!("Bài viết đã xuất bản tại /articles/{slug}");
+            println!("Published article at /articles/{slug}");
         }
         Command::Edit {
             slug,
