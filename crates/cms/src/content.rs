@@ -378,7 +378,14 @@ mod tests {
         let db = tmp.path().join("cms.db");
         {
             let mut connection = open_for_write(&db).unwrap();
-            create_draft(&mut connection, "hello", "Hello", "Body", Default::default()).unwrap();
+            create_draft(
+                &mut connection,
+                "hello",
+                "Hello",
+                "Body",
+                Default::default(),
+            )
+            .unwrap();
             crate::revisions::publish(&mut connection, "hello", None, None).unwrap();
         }
         let article = find_counterpart_by_translation_id(&db, "hello", DEFAULT_LANGUAGE)
