@@ -146,3 +146,51 @@ pub fn publish(
     transaction.commit()?;
     Ok(())
 }
+
+/// Remove only the reviewed public revision and retain any newer draft.
+pub fn unpublish(
+    connection: &mut Connection,
+    slug: &str,
+    revision: i64,
+    version: i64,
+    token: &str,
+) -> Result<()> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let user = auth::session_user(&tx, token)?;
+    ensure!(
+        matches!(user.role.as_str(), "publisher" | "administrator"),
+        ClientError::Forbidden
+    );
+    let (article, current, live, applied): (i64, i64, Option<i64>, bool) = tx
+        .query_row(
+            "SELECT a.id, a.lock_version, a.published_revision_id,
+                EXISTS (SELECT 1 FROM article_withdrawals w
+                        WHERE w.article_id=a.id AND w.lock_version=?1 AND w.revision_id=?2)
+             FROM articles a WHERE a.slug=?3",
+            params![version, revision, slug],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    if live.is_none() && applied && current - 1 == version {
+        return Ok(());
+    }
+    ensure!(
+        live == Some(revision) && current == version,
+        ClientError::Conflict
+    );
+    // Invalidate earlier publication requests before returning.
+    tx.execute(
+        "UPDATE articles SET published_revision_id=NULL, published_at=NULL,
+         lock_version=lock_version+1 WHERE id=?1",
+        [article],
+    )?;
+    tx.execute(
+        "INSERT INTO article_withdrawals
+         (article_id, revision_id, lock_version, actor_id, withdrawn_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![article, revision, version, user.id, now()?],
+    )?;
+    tx.commit()?;
+    Ok(())
+}

@@ -235,6 +235,39 @@ mod tests {
             })
             .unwrap();
         assert_eq!(actor, publisher.id);
+
+        let forbidden =
+            revisions::unpublish(&mut db, "demo", target.0, target.1, &editor).unwrap_err();
+        assert!(matches!(
+            forbidden.downcast::<ClientError>().unwrap(),
+            ClientError::Forbidden
+        ));
+        for _ in 0..2 {
+            revisions::unpublish(&mut db, "demo", target.0, target.1, &token).unwrap();
+        }
+        let stale = revisions::publish(&mut db, "demo", Some(target), Some(&token)).unwrap_err();
+        assert!(matches!(
+            stale.downcast::<ClientError>().unwrap(),
+            ClientError::Conflict
+        ));
+        let state: (Option<i64>, i64, i64, i64, i64) = db
+            .query_row(
+                "SELECT published_revision_id, draft_revision_id, lock_version,
+             (SELECT count(*) FROM article_withdrawals),
+             (SELECT actor_id FROM article_withdrawals) FROM articles",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(state, (None, target.0, target.1 + 1, 1, publisher.id));
         disable_user(&mut db, "reviewer").unwrap();
         assert!(session_user(&db, &token).is_err());
         assert!(login(&mut db, "reviewer", password, "").is_err());
