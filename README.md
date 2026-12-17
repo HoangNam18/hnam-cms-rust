@@ -164,6 +164,16 @@ cargo run --locked -- --db /tmp/hnam-b/cms.db serve --addr 127.0.0.1:8099
 
 The first instance uses the database `/tmp/hnam-a/cms.db` and serves http://127.0.0.1:8098. The second uses `/tmp/hnam-b/cms.db` and serves http://127.0.0.1:8099. Drafts and published articles created with `--db /tmp/hnam-a/cms.db` do not appear on the second site, and vice versa. Stop each server with Ctrl-C.
 
+## Benchmarks
+
+The `lookup` benchmark builds a deterministic SQLite fixture with mixed published and draft articles, then times published article detail lookups and the public listing. It prints the fixture size and per-query latency (mean, p50, p95) so the same run can be repeated on another machine:
+
+```sh
+cargo bench --bench lookup --locked
+```
+
+Use `CMS_BENCH_ARTICLES`, `CMS_BENCH_DETAIL_ITERATIONS`, and `CMS_BENCH_LIST_ITERATIONS` to change the fixture size or sample count. The fixture seed and row contents are fixed.
+
 ## Edit in a browser
 
 Create an account with the [editorial guide](docs/editorial-api.md) using the same database as the server. Open [the editor](http://127.0.0.1:8098/admin/) and sign in. The executable includes the web interface and serves it locally.

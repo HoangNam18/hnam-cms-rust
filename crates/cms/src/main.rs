@@ -1,11 +1,3 @@
-mod admin;
-mod auth;
-mod content;
-mod editorial;
-mod revisions;
-mod site;
-mod sitemap;
-
 use std::{
     env,
     ffi::OsString,
@@ -17,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
+use hnam_cms_rust::{auth, content, revisions, site};
 
 #[derive(Parser)]
 #[command(version, about = "Self-hosted CMS for publishing articles")]
