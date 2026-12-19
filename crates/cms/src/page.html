@@ -53,6 +53,12 @@
     </ul>
     {% else %}<p>Chưa có bài viết được xuất bản.</p>{% endif %}
     {% endif %}
+    {% if previous_page or next_page %}
+    <nav aria-label="Phân trang">
+      {% if previous_page %}<a rel="prev" href="/?page={{ previous_page }}">Trang trước</a>{% endif %}
+      {% if next_page %}<a rel="next" href="/?page={{ next_page }}">Trang sau</a>{% endif %}
+    </nav>
+    {% endif %}
   </main>
 </body>
 </html>
