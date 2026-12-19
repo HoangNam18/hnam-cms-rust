@@ -14,6 +14,9 @@ pub struct ArticleSummary {
     pub published_at: i64,
 }
 
+mod recent;
+pub use recent::recent_published;
+
 pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
