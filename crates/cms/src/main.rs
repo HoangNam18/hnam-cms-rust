@@ -78,6 +78,8 @@ enum Command {
         #[arg(long, allow_hyphen_values = true)]
         slug: String,
     },
+    /// Write a read-only JSON content snapshot to stdout.
+    ExportJson,
     /// Manage local editorial accounts.
     User {
         #[command(subcommand)]
@@ -201,6 +203,10 @@ fn run(cli: Cli) -> Result<()> {
                 version,
                 Default::default(),
             )?;
+        }
+        Command::ExportJson => {
+            use std::io::Write as _;
+            writeln!(io::stdout().lock(), "{}", content::export_json(&db)?)?;
         }
         Command::Revisions { slug } => {
             let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
