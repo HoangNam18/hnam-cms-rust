@@ -5,6 +5,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 
 use crate::{auth::ClientError, revisions::append_revision};
 
+mod archive;
+pub use archive::list_published_between;
+
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
