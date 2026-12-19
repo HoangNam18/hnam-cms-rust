@@ -32,6 +32,7 @@ struct Summary {
     title: String,
     day: String,
     date_label: String,
+    excerpt: String,
 }
 
 impl TryFrom<ArticleSummary> for Summary {
@@ -45,6 +46,7 @@ impl TryFrom<ArticleSummary> for Summary {
             title: article.title,
             day: date.format("%Y-%m-%d").to_string(),
             date_label: date.format("%d/%m/%Y").to_string(),
+            excerpt: String::new(),
         })
     }
 }
@@ -168,9 +170,13 @@ pub(crate) async fn shutdown() {
 async fn index(State(site): State<Arc<Site>>) -> Response {
     let db = site.db.clone();
     match spawn_blocking(move || {
-        content::list_published(&db)?
+        content::list_published_index(&db)?
             .into_iter()
-            .map(Summary::try_from)
+            .map(|(article, excerpt)| {
+                let mut summary = Summary::try_from(article)?;
+                summary.excerpt = excerpt;
+                Ok(summary)
+            })
             .collect::<Result<Vec<_>>>()
     })
     .await
