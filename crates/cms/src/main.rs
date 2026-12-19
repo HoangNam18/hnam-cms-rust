@@ -4,6 +4,7 @@ mod content;
 mod editorial;
 mod import;
 mod revisions;
+mod schedules;
 mod site;
 mod sitemap;
 
@@ -30,6 +31,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Process scheduled publication jobs.
+    Worker {
+        #[arg(long)]
+        once: bool,
+        #[arg(long, conflicts_with = "once")]
+        status: bool,
+    },
     /// Serve the public website.
     Serve {
         #[arg(long, allow_hyphen_values = true, default_value = "127.0.0.1:8098")]
@@ -149,6 +157,17 @@ fn read_body(path: &Path) -> Result<String> {
 fn run(cli: Cli) -> Result<()> {
     let db = std::path::absolute(&cli.db).context("resolve SQLite path")?;
     match cli.command {
+        Command::Worker { once, status } => {
+            if status {
+                println!(
+                    "{}",
+                    serde_json::to_string(&schedules::status(&schedules::open_worker(&db)?)?)?
+                );
+                return Ok(());
+            }
+            drop(schedules::open_worker(&db)?);
+            tokio::runtime::Runtime::new()?.block_on(schedules::worker(db, once))?;
+        }
         Command::Serve { addr, origin } => {
             drop(content::open_for_write(&db)?);
             tokio::runtime::Runtime::new()?.block_on(site::serve(db, &addr, origin.as_deref()))?;
