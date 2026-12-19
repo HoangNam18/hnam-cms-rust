@@ -11,5 +11,5 @@ class ArticleJsonLdTests(PublicMetadataCase):
                 "@context": "https://schema.org", "@type": "Article",
                 "headline": TITLE, "url": ORIGIN + "/articles/published",
             })
-            self.assertIsNotNone(datetime.fromisoformat(article["datePublished"]).tzinfo)
+            self.assertIsNotNone(datetime.strptime(article["datePublished"], "%Y-%m-%dT%H:%M:%S%z").tzinfo)
             self.assertEqual(self.preview().structured, [])
