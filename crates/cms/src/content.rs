@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
@@ -81,16 +81,7 @@ pub fn create_draft(
     body: &str,
     meta: crate::editorial::Metadata,
 ) -> Result<()> {
-    ensure!(
-        slug.len() <= 120
-            && slug.split('-').all(|word| {
-                !word.is_empty()
-                    && word
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-            }),
-        ClientError::Invalid
-    );
+    validate_slug(slug)?;
     let title = validate_text(title, body)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rows = transaction.execute(
@@ -110,17 +101,41 @@ pub fn create_draft(
     Ok(())
 }
 
-pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+pub fn validate_slug(slug: &str) -> Result<()> {
+    ensure!(
+        slug.len() <= 120
+            && slug.split('-').all(|word| {
+                !word.is_empty()
+                    && word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            }),
+        ClientError::Invalid
+    );
+    Ok(())
+}
+
+pub fn validate_title(title: &str) -> Result<()> {
     let title = title.trim();
     ensure!(
         !title.is_empty() && title.chars().count() <= 200,
-        ClientError::Invalid
+        "title must have 1–200 characters"
     );
+    Ok(())
+}
+
+pub fn validate_body(body: &str) -> Result<()> {
     ensure!(
         !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
-        ClientError::Invalid
+        "body must have 1 byte–1 MiB of UTF-8 text"
     );
-    Ok(title)
+    Ok(())
+}
+
+pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+    validate_title(title).map_err(|_| ClientError::Invalid)?;
+    validate_body(body).map_err(|_| ClientError::Invalid)?;
+    Ok(title.trim())
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
@@ -140,6 +155,17 @@ pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
     )?;
     Ok(query
         .query_map([], summary)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn existing_slugs(path: &Path) -> Result<BTreeSet<String>> {
+    if !path.exists() {
+        return Ok(BTreeSet::new());
+    }
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = connection.prepare("SELECT slug FROM articles ORDER BY slug")?;
+    Ok(query
+        .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 

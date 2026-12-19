@@ -164,6 +164,14 @@ cargo run --locked -- --db /tmp/hnam-b/cms.db serve --addr 127.0.0.1:8099
 
 The first instance uses the database `/tmp/hnam-a/cms.db` and serves http://127.0.0.1:8098. The second uses `/tmp/hnam-b/cms.db` and serves http://127.0.0.1:8099. Drafts and published articles created with `--db /tmp/hnam-a/cms.db` do not appear on the second site, and vice versa. Stop each server with Ctrl-C.
 
+## Preview a Joomla import
+
+To preview importing articles from a Joomla export, run a dry run. The export is a JSON array of objects with Joomla content fields (`id`, `alias`, `title`, `introtext`, `fulltext`, `state`, `created`, and `images`). The report lists the mapped CMS fields, slug conflicts (rows repeating a slug or matching a slug already in the database), media files that are missing under `--media-dir`, and per-row validation errors. A dry run writes no article rows and does not create the database.
+
+```sh
+cargo run --locked -- --db "$demo_dir/cms.db" import-dry-run \
+  --file "$demo_dir/joomla-export.json" --media-dir "$demo_dir/media"
+```
 ## Edit in a browser
 
 Create an account with the [editorial guide](docs/editorial-api.md) using the same database as the server. Open [the editor](http://127.0.0.1:8098/admin/) and sign in. The executable includes the web interface and serves it locally.
