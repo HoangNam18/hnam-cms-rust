@@ -34,6 +34,10 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current == 6 {
+        return Ok(connection);
+    }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match version {
@@ -48,7 +52,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3..=5 => (),
+        3..=6 => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     if version < 4 {
@@ -56,6 +60,9 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     }
     if version < 5 {
         transaction.execute_batch(include_str!("withdrawals.sql"))?;
+    }
+    if version < 6 {
+        transaction.execute_batch(include_str!("schedules.sql"))?;
     }
     transaction.commit()?;
     Ok(connection)

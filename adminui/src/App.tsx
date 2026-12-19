@@ -23,6 +23,15 @@ import Comparison from './Comparison'
 import SignIn from './SignIn'
 import ArticleList from './ArticleList'
 
+type PublicationSchedule = {
+  id: number
+  revision: number
+  due_at: number
+  status: string
+  attempts: number
+  last_error: string | null
+}
+
 function draftFor(history: History) {
   return history.revisions.find((revision) => revision.id === history.draft_revision_id)!
 }
@@ -42,6 +51,8 @@ export default function App() {
   const [searchTerm, setSearchTerm] = useState('')
   const [state, setState] = useState<State | ''>('')
   const [page, setPage] = useState(1)
+  const [schedule, setSchedule] = useState<PublicationSchedule | null>(null)
+  const [runAt, setRunAt] = useState('')
   const [slug, setSlug] = useState('')
   const [title, setTitle] = useState('')
   const [editing, setEditing] = useState(false)
@@ -94,6 +105,7 @@ export default function App() {
 
   function clearPreview() {
     setReviewed(undefined)
+    setRunAt('')
   }
   function closePreview() {
     preview.current?.close()
@@ -103,6 +115,7 @@ export default function App() {
     setComparing(false)
     withdrawal.current?.close()
     setHistory(undefined)
+    setSchedule(null)
     setSlug('')
     setTitle('')
     setDirty(false)
@@ -242,6 +255,7 @@ export default function App() {
       const data = await request<History>(articleURL(key))
       setSlug(key)
       showDraft(data)
+      await loadSchedule(key)
     })
   }
   function showDraft(data: History) {
@@ -295,6 +309,7 @@ export default function App() {
   async function reloadSaved(key: string, expected: number) {
     const data = await request<History>(articleURL(key))
     showDraft(data)
+    await loadSchedule(key)
     if (data.lock_version !== expected) {
       setConflict(true)
       throw Error(
@@ -348,6 +363,49 @@ export default function App() {
       setMessage(t('Đã ngừng xuất bản', 'Unpublished'))
     })
   }
+  async function loadSchedule(key: string) {
+    setSchedule(await request<PublicationSchedule | null>(articleURL(key) + '/schedule'))
+  }
+
+  function schedulePublication() {
+    if (!canPublish || dirty || conflict || !history || !selected || selected.id !== draft?.id)
+      return
+    const when = new Date(runAt)
+    if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) {
+      setError(t('Chọn thời điểm trong tương lai.', 'Choose a future time.'))
+      return
+    }
+    run(async () => {
+      const scheduled = await request<PublicationSchedule>(articleURL(slug) + '/schedule', 'PUT', {
+        revision: selected.id,
+        version: history.lock_version,
+        run_at: when.toISOString(),
+      })
+      setSchedule(scheduled)
+      closePreview()
+      setMessage(t('Đã lưu lịch xuất bản', 'Publication scheduled'))
+    })
+  }
+
+  function cancelSchedule() {
+    if (!canPublish || !schedule) return
+    run(async () => {
+      await request(articleURL(slug) + '/schedule/' + schedule.id, 'DELETE')
+      await loadSchedule(slug)
+      setMessage(t('Đã hủy lịch xuất bản', 'Publication schedule canceled'))
+    })
+  }
+
+  const scheduleLabels: Record<string, string> = {
+    pending: t('Đang chờ', 'Pending'),
+    running: t('Đang xử lý', 'Running'),
+    published: t('Đã xuất bản', 'Published'),
+    canceled: t('Đã hủy', 'Canceled'),
+    conflict: t('Bản nháp đã thay đổi. Hãy duyệt lại.', 'Draft changed. Review it again.'),
+    forbidden: t('Quyền xuất bản đã bị thu hồi.', 'Publishing permission was revoked.'),
+    failed: t('Xuất bản theo lịch thất bại.', 'Scheduled publication failed.'),
+  }
+
   function publish() {
     if (!canPublish || dirty || conflict || !history || !selected || selected.id !== draft?.id)
       return
@@ -359,6 +417,7 @@ export default function App() {
         version,
       })
       setHistory({ ...history, published_revision_id: revision })
+      await loadSchedule(slug)
       closePreview()
       setMessage(t('Đã xuất bản', 'Published'))
     })
@@ -511,6 +570,28 @@ export default function App() {
                   <div className="sheet settings">
                     <h2>{t('Thông tin bài viết', 'Article details')}</h2>
                     <span className={'pill ' + currentState}>{states[currentState]()}</span>
+                    {history ? (
+                      <section aria-label={t('Lịch xuất bản', 'Publication schedule')}>
+                        {schedule ? (
+                          <p>
+                            {scheduleLabels[schedule.status]} · #{schedule.revision} ·{' '}
+                            {new Date(schedule.due_at * 1000).toLocaleString()}
+                            {schedule.status === 'failed' && schedule.last_error ? (
+                              <small> ({schedule.last_error})</small>
+                            ) : null}
+                          </p>
+                        ) : null}
+                        <button className="normal" disabled={busy} onClick={() => run(() => loadSchedule(slug))}>
+                          {t('Làm mới lịch', 'Refresh schedule')}
+                        </button>
+                        {canPublish && schedule && ['pending', 'running'].includes(schedule.status) ? (
+                          <button className="normal" disabled={busy} onClick={cancelSchedule}>
+                            {t('Hủy lịch xuất bản', 'Cancel publication schedule')}
+                          </button>
+                        ) : null}
+                      </section>
+                    ) : null}
+
                     <label>
                       {t('Đường dẫn', 'Slug')}
                       <input
@@ -654,6 +735,20 @@ export default function App() {
                     <X />
                   </button>
                 </div>
+                {history && canPublish && !dirty && !conflict && selected?.id === draft?.id &&
+                currentState !== 'published' ? (
+                  <form onSubmit={(event) => { event.preventDefault(); schedulePublication() }}>
+                    <label>
+                      {t('Thời điểm xuất bản', 'Publication time')} ·{' '}
+                      {Intl.DateTimeFormat().resolvedOptions().timeZone}
+                      <input type="datetime-local" required value={runAt}
+                        onChange={(event) => setRunAt(event.currentTarget.value)} />
+                    </label>
+                    <button type="submit" className="normal" disabled={busy}>
+                      {t('Lên lịch xuất bản', 'Schedule publication')}
+                    </button>
+                  </form>
+                ) : null}
                 {error ? <p role="alert">{error}</p> : null}
                 {html ? (
                   <iframe sandbox="" title={t('Bản xem trước', 'Draft preview')} srcDoc={html} />
