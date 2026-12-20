@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::{fs, io::ErrorKind, path::Path};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::Connection;
 use serde::Serialize;
 
@@ -55,4 +55,26 @@ fn count(db: &Connection, table: &str) -> Result<i64> {
         return Ok(db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))?);
     }
     Ok(0)
+}
+
+pub(crate) fn backup(source: &Path, output: &Path) -> Result<()> {
+    let destination = std::path::absolute(output)?;
+    let parent = destination.parent().context("backup needs a named destination")?;
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => bail!("backup destination already exists: {}", destination.display()),
+        Err(error) if error.kind() == ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    let stage = tempfile::Builder::new().prefix(".hnam-backup-").tempfile_in(parent)?;
+    let path = stage.path().to_str().context("backup path must be UTF-8")?;
+    let db = open_read_only(source)?;
+    db.execute("VACUUM INTO ?1", [path]).context("create SQLite backup")?;
+    let snapshot = open_read_only(stage.path())?;
+    let integrity: String = snapshot.pragma_query_value(None, "integrity_check", |row| row.get(0))?;
+    ensure!(integrity == "ok", "backup integrity check failed: {integrity}");
+    drop(snapshot);
+    stage.as_file().sync_all()?;
+    // Publish the checked snapshot without replacing a concurrently created file.
+    stage.persist_noclobber(destination)?;
+    Ok(())
 }
