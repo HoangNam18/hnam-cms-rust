@@ -81,7 +81,7 @@ export default function App() {
   const discard = () =>
     !dirty || confirm(t('Bỏ các thay đổi chưa lưu?', 'Discard unsaved changes?'))
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!dirty) return
     const beforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
@@ -302,11 +302,15 @@ export default function App() {
         version: history.lock_version,
       })
     else await request('/articles', 'POST', { ...payload, slug: key })
-    const data = await reloadSaved(key, expected)
+    setSlug(key)
+    setDirty(false)
+    const data = await reloadSaved(key, expected, true)
     setMessage(t('Đã lưu nháp', 'Draft saved'))
     return { key, data }
   }
-  async function reloadSaved(key: string, expected: number) {
+  async function reloadSaved(key: string, expected: number, draftWasSaved = false) {
+    // Disable another save until the current version is known.
+    if (draftWasSaved) setConflict(true)
     const data = await request<History>(articleURL(key))
     showDraft(data)
     await loadSchedule(key)
