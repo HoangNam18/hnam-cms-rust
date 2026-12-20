@@ -1,4 +1,8 @@
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::{Path as FilePath, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -28,6 +32,7 @@ struct Site {
 
 pub(crate) mod metrics;
 pub(crate) mod static_export;
+mod template_override;
 
 #[derive(Serialize)]
 struct Summary {
@@ -100,10 +105,11 @@ pub async fn serve(
     addr: &str,
     origin: Option<&str>,
     metrics_addr: Option<&str>,
+    templates_dir: Option<&FilePath>,
 ) -> Result<()> {
     let checkpoint_db = db.clone();
     let mut templates = Environment::new();
-    templates.add_template(PAGE, include_str!("page.html"))?;
+    template_override::load(&mut templates, templates_dir)?;
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
