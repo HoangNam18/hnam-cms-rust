@@ -80,6 +80,8 @@ enum Command {
         #[command(subcommand)]
         action: Option<RevisionAction>,
     },
+    /// Write a read-only JSON content snapshot to stdout.
+    ExportJson,
     /// Manage local editorial accounts.
     User {
         #[command(subcommand)]
@@ -227,6 +229,10 @@ fn run(cli: Cli) -> Result<()> {
                 version,
                 Default::default(),
             )?;
+        }
+        Command::ExportJson => {
+            use std::io::Write as _;
+            writeln!(io::stdout().lock(), "{}", content::export_json(&db)?)?;
         }
         Command::Revisions { slug, action } => {
             if let Some(RevisionAction::Prune {
