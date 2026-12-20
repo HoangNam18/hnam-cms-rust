@@ -199,10 +199,37 @@ async fn robots(State(site): State<Arc<Site>>) -> Response {
         .into_response()
 }
 
-async fn index(State(site): State<Arc<Site>>) -> Response {
+#[derive(serde::Deserialize)]
+struct IndexQuery {
+    page: Option<String>,
+}
+
+async fn index(
+    State(site): State<Arc<Site>>,
+    query: Result<axum::extract::Query<IndexQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    const PAGE_SIZE: usize = 20;
+    let invalid = || {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            "Invalid page number.\n",
+        )
+            .into_response()
+    };
+    let Ok(axum::extract::Query(query)) = query else {
+        return invalid();
+    };
+    let number = match query.page.as_deref() {
+        None | Some("") => 1,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(number @ 1..=10000) => number,
+            _ => return invalid(),
+        },
+    };
     let db = site.db.clone();
     match spawn_blocking(move || {
-        content::list_published_index(&db)?
+        content::list_published_index(&db, PAGE_SIZE as i64 + 1, (number - 1) * PAGE_SIZE as i64)?
             .into_iter()
             .map(|(article, excerpt)| {
                 let mut summary = Summary::try_from(article)?;
@@ -213,7 +240,19 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
     })
     .await
     {
-        Ok(Ok(articles)) => render(&site, context! {title => "Bài viết", articles}),
+        Ok(Ok(mut articles)) => {
+            if number > 1 && articles.is_empty() {
+                return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")])
+                    .into_response();
+            }
+            let next_page = (articles.len() > PAGE_SIZE && number < 10000).then_some(number + 1);
+            let previous_page = (number > 1).then_some(number - 1);
+            articles.truncate(PAGE_SIZE);
+            render(
+                &site,
+                context! {title => "Bài viết", articles, previous_page, next_page},
+            )
+        }
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
     }

@@ -198,15 +198,19 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
 }
 
 /// Read only the first part of each published body for the public index.
-pub fn list_published_index(path: &Path) -> Result<Vec<(ArticleSummary, String)>> {
+pub fn list_published_index(
+    path: &Path,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<(ArticleSummary, String)>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = connection.prepare(
         "SELECT a.slug, r.title, a.published_at, substr(r.body, 1, 512)
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
-         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug",
+         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug LIMIT ?1 OFFSET ?2",
     )?;
     Ok(query
-        .query_map([], |row| {
+        .query_map([limit, offset], |row| {
             let body: String = row.get(3)?;
             Ok((summary(row)?, excerpt(&body)))
         })?
