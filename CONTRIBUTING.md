@@ -1,5 +1,7 @@
 # Contributing
 
+Follow the [local development guide](docs/contributing-guide.md) to build the CMS, verify the embedded assets, and run the browser suite.
+
 See [acceptance checks](tests/README.md) for CLI, HTTP and cross-runtime SQLite tests.
 
 Use English for source comments, developer documentation, CLI output, logs, and errors intended for developers or operators. Keep interface translations and multilingual test data where they are needed.
