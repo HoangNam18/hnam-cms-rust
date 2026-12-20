@@ -38,6 +38,13 @@ enum Command {
         #[arg(long, conflicts_with = "once")]
         status: bool,
     },
+    /// Export the published site as static HTML and a sitemap.
+    ExportStatic {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        origin: Option<String>,
+    },
     /// Serve the public website.
     Serve {
         #[arg(long, allow_hyphen_values = true, default_value = "127.0.0.1:8098")]
@@ -163,6 +170,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "username"
                     | "role"
                     | "keep"
+                    | "out"
                     | "metrics-addr"
             )
         ) {
@@ -198,6 +206,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             drop(schedules::open_worker(&db)?);
             tokio::runtime::Runtime::new()?.block_on(schedules::worker(db, once))?;
+        }
+        Command::ExportStatic { out, origin } => {
+            site::static_export::export(&db, &out, origin.as_deref())?
         }
         Command::Serve {
             addr,

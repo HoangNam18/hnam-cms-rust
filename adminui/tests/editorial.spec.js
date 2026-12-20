@@ -644,6 +644,57 @@ test('Prometheus metrics use an opt-in loopback listener and bounded labels', as
   }
 })
 
+test('static export is deterministic and excludes pending and withdrawn content', async ({ page }, info) => {
+  const { url, stop, db } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Static article', 'Public body.')
+    await save(page)
+    await publish(page, 'Static article')
+    await body(page).fill('Unpublished changes.')
+    await save(page)
+    await button(page, 'Bài viết').click()
+    await compose(page, 'Private article', 'Draft only.')
+    await save(page)
+    const output = info.outputPath('export')
+    const cli = (destination) => execFileSync(resolve(process.env.CMS_BIN),
+      ['-db', db, 'export-static', '-out', destination, '-origin', 'https://example.org'],
+      { encoding: 'utf8', timeout: 30000 })
+    const { readFileSync, existsSync, symlinkSync, writeFileSync } = await import('node:fs')
+    const article = output + '/articles/static-article/index.html'
+    cli(output)
+    const files = [output + '/index.html', article, output + '/sitemap.xml']
+    const first = files.map(file => readFileSync(file, 'utf8'))
+    expect(first[1]).toContain('Public body.')
+    expect(first[1]).not.toContain('Unpublished changes.')
+    expect(first[2]).toContain('https://example.org/articles/static-article/')
+    expect(first.join('')).not.toContain('Private article')
+    expect(existsSync(output + '/articles/private-article')).toBe(false)
+    cli(output)
+    expect(files.map(file => readFileSync(file, 'utf8'))).toEqual(first)
+    const link = info.outputPath('linked-export')
+    symlinkSync(output, link, 'dir')
+    expect(() => cli(link)).toThrow()
+    writeFileSync(output + '/untracked.txt', 'Keep me')
+    expect(() => cli(output)).toThrow()
+    expect(readFileSync(output + '/untracked.txt', 'utf8')).toBe('Keep me')
+    const { unlinkSync } = await import('node:fs')
+    unlinkSync(output + '/untracked.txt')
+    const endpoint = url + '/api/v1/articles/static-article'
+    const history = await (await page.request.get(endpoint)).json()
+    const response = await page.request.post(endpoint + '/unpublish', {
+      headers: { Origin: url },
+      data: { revision: history.published_revision_id, version: history.lock_version },
+    })
+    expect(response.status()).toBe(204)
+    cli(output)
+    expect(existsSync(article)).toBe(false)
+    expect(readFileSync(output + '/sitemap.xml', 'utf8')).not.toContain('static-article')
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
