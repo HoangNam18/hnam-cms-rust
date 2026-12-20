@@ -14,7 +14,7 @@ export type History = {
 }
 
 type Run = { text: string; bold: boolean; href: string; italic?: boolean; code?: boolean }
-export type Block = { kind: 'paragraph' | 'heading' | 'bullet' | 'blockquote' | 'ordered' | 'divider'; runs: Run[] }
+export type Block = { kind: 'paragraph' | 'heading' | 'bullet' | 'blockquote' | 'ordered' | 'divider' | 'code'; runs: Run[]; language?: string }
 
 // The wire format is deliberately flat. Neither raw HTML nor editor attributes are stored.
 export function serialize(doc: JSONContent) {
@@ -35,6 +35,11 @@ export function serialize(doc: JSONContent) {
       for (const item of node.content ?? []) add(kind, item.content![0])
     } else if (node.type === 'blockquote') {
       for (const paragraph of node.content ?? []) add('blockquote', paragraph)
+    } else if (node.type === 'codeBlock') {
+      const text = (node.content ?? []).map((part) => part.text ?? '').join('')
+      const language = node.attrs?.language || undefined
+      blocks.push({ kind: 'code', runs: text ? [{ text, bold: false, href: '' }] : [],
+        ...(language ? { language } : {}) })
     } else if (node.type === 'horizontalRule') {
       blocks.push({ kind: 'divider', runs: [] })
     } else add(node.type === 'heading' ? 'heading' : 'paragraph', node)
@@ -51,6 +56,12 @@ export function documentFor(revision?: Revision): JSONContent {
     }))
   const content: JSONContent[] = []
   for (const block of blocks) {
+    if (block.kind === 'code') {
+      const text = block.runs.map((run) => run.text).join('')
+      content.push({ type: 'codeBlock', attrs: { language: block.language ?? null },
+        content: text ? [{ type: 'text', text }] : [] })
+      continue
+    }
     const inline: JSONContent[] = []
     for (const run of block.runs) {
       const marks: NonNullable<JSONContent['marks']> = []

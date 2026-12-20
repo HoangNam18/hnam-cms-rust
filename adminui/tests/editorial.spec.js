@@ -277,6 +277,43 @@ test('inline marks and links survive draft save and publication', async ({ page 
   }
 })
 
+test('fenced code preserves literal text and a validated language', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Code example', '')
+    await button(page, 'Khối mã').click()
+    await page.keyboard.insertText('<span>{{ literal }}</span>')
+    await body(page).press('Enter')
+    await page.keyboard.insertText('  second line')
+    await page.getByLabel('Ngôn ngữ mã').fill('ts')
+    await save(page)
+    await open(page, 'Code example')
+    await check(body(page).locator('pre code')).toHaveText('<span>{{ literal }}</span> second line')
+    await button(page, 'Xuất bản').click()
+    const code = 'article pre code.language-ts'
+    expect(await preview(page).locator(code).textContent()).toBe('<span>{{ literal }}</span>\n  second line')
+    await button(page, 'Xác nhận xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+    await page.goto(url + '/articles/code-example')
+    expect(await page.locator(code).textContent()).toBe('<span>{{ literal }}</span>\n  second line')
+    await check(page.locator(code + ' span')).toHaveCount(0)
+
+    for (const [text, language] of [['Example', 'not a tag'], ['x'.repeat(65537), 'text']]) {
+      const reply = await page.request.post(url + '/api/v1/articles', {
+        headers: { Origin: url },
+        data: {
+          slug: 'invalid-code', title: 'Invalid code', body: text,
+          blocks: [{ kind: 'code', language, runs: [{ text }] }],
+        },
+      })
+      expect(reply.status()).toBe(400)
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {

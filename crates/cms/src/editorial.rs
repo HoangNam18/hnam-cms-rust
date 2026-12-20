@@ -11,6 +11,8 @@ use crate::auth::ClientError;
 pub struct Block {
     kind: String,
     runs: Vec<Run>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    language: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -38,6 +40,12 @@ static LINK: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid link pattern")
 });
 
+const MAX_CODE_BYTES: usize = 64 << 10;
+
+static CODE_LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_+-]{0,31}$").expect("valid code language pattern")
+});
+
 impl Metadata {
     pub fn encode(&self, body: &str) -> Result<Option<String>> {
         let Some(blocks) = &self.blocks else {
@@ -48,7 +56,13 @@ impl Metadata {
             ensure!(
                 matches!(
                     block.kind.as_str(),
-                    "paragraph" | "heading" | "bullet" | "blockquote" | "ordered" | "divider"
+                    "paragraph"
+                        | "heading"
+                        | "bullet"
+                        | "blockquote"
+                        | "ordered"
+                        | "divider"
+                        | "code"
                 ),
                 ClientError::Invalid
             );
@@ -56,6 +70,20 @@ impl Metadata {
                 block.kind != "divider" || block.runs.is_empty(),
                 ClientError::Invalid
             );
+            if block.kind == "code" {
+                ensure!(
+                    block.runs.len() <= 1
+                        && (block.language.is_empty() || CODE_LANGUAGE.is_match(&block.language))
+                        && block.runs.iter().all(|run| run.text.len() <= MAX_CODE_BYTES
+                            && !run.bold
+                            && !run.italic
+                            && !run.code
+                            && run.href.is_empty()),
+                    ClientError::Invalid
+                );
+            } else {
+                ensure!(block.language.is_empty(), ClientError::Invalid);
+            }
             if i > 0 {
                 plain.push('\n')
             }
@@ -179,6 +207,7 @@ mod tests {
                 author: None,
                 blocks: Some(vec![Block {
                     kind: "paragraph".into(),
+                    language: String::new(),
                     runs: vec![Run {
                         text: "Đọc".into(),
                         href: href.into(),
