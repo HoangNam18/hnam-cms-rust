@@ -156,7 +156,8 @@ export default function Comparison({
                         <p>
                           {change[side].block.runs.map((run, index) => (
                             <span key={index} className={run.bold ? 'bold' : undefined}>
-                              {run.text}
+                              {run.italic ? <em>{run.code ? <code>{run.text}</code> : run.text}</em>
+                                : run.code ? <code>{run.text}</code> : run.text}
                               {run.href ? <span className="link-text"> ({run.href})</span> : null}
                             </span>
                           ))}

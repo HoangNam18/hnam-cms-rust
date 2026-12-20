@@ -23,7 +23,7 @@
 </head>
 <body>
   {% macro runs(block) -%}
-    {% for run in block.runs %}{% if run.href %}<a href="{{ run.href }}" rel="noreferrer">{% endif %}{% if run.bold %}<strong>{{ run.text }}</strong>{% else %}{{ run.text }}{% endif %}{% if run.href %}</a>{% endif %}{% endfor %}
+    {% for run in block.runs %}{% if run.href %}<a href="{{ run.href }}" rel="noreferrer">{% endif %}{% if run.bold %}<strong>{% endif %}{% if run.italic %}<em>{% endif %}{% if run.code %}<code>{% endif %}{{ run.text }}{% if run.code %}</code>{% endif %}{% if run.italic %}</em>{% endif %}{% if run.bold %}</strong>{% endif %}{% if run.href %}</a>{% endif %}{% endfor %}
   {%- endmacro %}
   {% if preview %}<header>Bản xem trước</header>{% elif article %}<header><a href="/">Tất cả bài viết</a></header>{% endif %}
   <main>
