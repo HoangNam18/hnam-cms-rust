@@ -3,7 +3,8 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
-import { mkdirSync, statSync } from 'node:fs'
+import { mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 
 test.setTimeout(360000)
 test.use({ actionTimeout: 30000 })
@@ -1254,6 +1255,57 @@ test('sign-ins from a shared address retain only failed attempts', async ({ requ
     expect(limited.headers()['retry-after']).toBe('60')
     expect(await limited.json()).toEqual({ error: 'rate_limited' })
   } finally {
+    await stop()
+  }
+})
+
+test('public routes preserve GET metadata on HEAD and reject unsupported methods without writing', async ({ request }, info) => {
+  const { url, stop, db } = await start(info, [])
+  const text = info.outputPath('article.txt')
+  writeFileSync(text, 'Visible published text.')
+  const bin = resolve(process.env.CMS_BIN)
+  const run = (...args) => execFileSync(bin, ['--db', db, ...args], { timeout: 30000 })
+  let connection
+  try {
+    run('draft', '--slug', 'public-methods', '--title', 'Public methods', '--file', text)
+    run('publish', '--slug', 'public-methods')
+    run('draft', '--slug', 'private-methods', '--title', 'Private methods', '--file', text)
+    connection = new DatabaseSync(db, { readOnly: true })
+    const snapshot = () => [
+      connection.prepare('SELECT * FROM articles ORDER BY id').all(),
+      connection.prepare('SELECT * FROM article_revisions ORDER BY id').all(),
+      connection.prepare('SELECT * FROM publication_events ORDER BY id').all(),
+      connection.prepare('SELECT * FROM publication_jobs ORDER BY id').all(),
+    ]
+    const before = snapshot()
+    for (const [route, status] of [
+      ['/', 200],
+      ['/sitemap.xml', 200],
+      ['/articles/public-methods', 200],
+      ['/articles/private-methods', 404],
+      ['/articles/missing', 404],
+      ['/api/v1/public/articles', 200],
+      ['/api/v1/public/articles/public-methods', 200],
+      ['/api/v1/public/articles/private-methods', 404],
+      ['/api/v1/public/articles/missing', 404],
+    ]) {
+      const get = await request.get(url + route)
+      const head = await request.head(url + route)
+      expect(get.status(), route).toBe(status)
+      expect(head.status(), route).toBe(status)
+      expect((await head.body()).length, route).toBe(0)
+      for (const name of ['content-type', 'content-length', 'cache-control', 'etag', 'x-content-type-options']) {
+        expect(head.headers()[name], route + ' ' + name).toBe(get.headers()[name])
+      }
+      for (const method of ['POST', 'PUT', 'DELETE']) {
+        const rejected = await request.fetch(url + route, { method })
+        expect(rejected.status(), method + ' ' + route).toBe(405)
+        expect(rejected.headers().allow?.split(/,\s*/).sort()).toEqual(['GET', 'HEAD'])
+      }
+    }
+    expect(snapshot()).toEqual(before)
+  } finally {
+    connection?.close()
     await stop()
   }
 })
