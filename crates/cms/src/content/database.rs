@@ -52,7 +52,11 @@ fn count(db: &Connection, table: &str) -> Result<i64> {
         |row| row.get(0),
     )?;
     if exists {
-        return Ok(db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))?);
+        return Ok(
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })?,
+        );
     }
     Ok(0)
 }
