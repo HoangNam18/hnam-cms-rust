@@ -41,6 +41,10 @@ pub(crate) fn checkpoint_after_shutdown(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
+    open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+}
+
 pub fn open_for_write(path: &Path) -> Result<Connection> {
     let mut connection = open(
         path,

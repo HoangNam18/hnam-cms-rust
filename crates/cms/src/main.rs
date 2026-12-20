@@ -76,12 +76,27 @@ enum Command {
     /// Print the local revision history for an article as JSON.
     Revisions {
         #[arg(long, allow_hyphen_values = true)]
-        slug: String,
+        slug: Option<String>,
+        #[command(subcommand)]
+        action: Option<RevisionAction>,
     },
     /// Manage local editorial accounts.
     User {
         #[command(subcommand)]
         action: UserCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum RevisionAction {
+    /// Delete unreferenced historical revisions after retaining the newest entries.
+    Prune {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        keep: u32,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -133,6 +148,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "origin"
                     | "username"
                     | "role"
+                    | "keep"
             )
         ) {
             *expect_value = name == flag;
@@ -212,9 +228,28 @@ fn run(cli: Cli) -> Result<()> {
                 Default::default(),
             )?;
         }
-        Command::Revisions { slug } => {
-            let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
-            println!("{}", serde_json::to_string(&history)?);
+        Command::Revisions { slug, action } => {
+            if let Some(RevisionAction::Prune {
+                slug: target,
+                keep,
+                dry_run,
+            }) = action
+            {
+                ensure!(slug.is_none(), "place -slug after the prune subcommand");
+                let mut conn = if dry_run {
+                    content::open_read_only(&db)?
+                } else {
+                    content::open_for_write(&db)?
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&revisions::prune(&mut conn, &target, keep, dry_run)?)?
+                );
+            } else {
+                let slug = slug.context("-slug is required")?;
+                let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
+                println!("{}", serde_json::to_string(&history)?);
+            }
         }
         Command::User { action } => {
             let mut connection = content::open_for_write(&db)?;

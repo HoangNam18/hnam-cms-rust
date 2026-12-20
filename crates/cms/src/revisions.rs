@@ -206,3 +206,30 @@ pub fn unpublish(
     tx.commit()?;
     Ok(())
 }
+
+pub(crate) fn prune(db: &mut Connection, slug: &str, keep: u32, dry_run: bool) -> Result<Vec<i64>> {
+    let tx = db.transaction_with_behavior(if dry_run {
+        TransactionBehavior::Deferred
+    } else {
+        TransactionBehavior::Immediate
+    })?;
+    let article: i64 = tx
+        .query_row("SELECT id FROM articles WHERE slug = ?1", [slug], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    let ids = {
+        let mut query = tx.prepare(include_str!("prune.sql"))?;
+        query
+            .query_map(params![article, keep], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?
+    };
+    if !dry_run {
+        for id in &ids {
+            tx.execute("DELETE FROM article_revisions WHERE id = ?1", [id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(ids)
+}
