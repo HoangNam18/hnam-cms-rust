@@ -285,8 +285,9 @@ export default function Writer({
               autoFocus
               value={link}
               onChange={(event) => setLink(event.currentTarget.value)}
-              type="url"
-              pattern="https?://.+"
+              type="text"
+              inputMode="url"
+              pattern="(?:https?://.+|/(?!/).*)"
               placeholder="https://example.com"
             />
           </label>

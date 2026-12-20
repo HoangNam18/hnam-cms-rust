@@ -967,7 +967,7 @@ test('mobile editing, formatting, exact preview and safe public rendering', asyn
     await keyboard.insertText('Tham khảo')
     await keyboard.press('Shift+Home')
     await button(page, 'Liên kết').click()
-    await page.getByLabel('Địa chỉ liên kết').fill('https://example.com/page?a=1&b=2')
+    await page.getByLabel('Địa chỉ liên kết').fill('/articles/reference?a=1&b=2')
     await button(page, 'Áp dụng').click()
     await keyboard.press('Enter')
     await check(body(page).locator('a')).toHaveText('Tham khảo')
@@ -981,7 +981,7 @@ test('mobile editing, formatting, exact preview and safe public rendering', asyn
     await check(body(page).locator('li')).toContainText('Mục <em>một</em>')
     await check(body(page).locator('a').first()).toHaveAttribute(
       'href',
-      'https://example.com/page?a=1&b=2',
+      '/articles/reference?a=1&b=2',
     )
     const noOverflow = async () =>
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -996,7 +996,7 @@ test('mobile editing, formatting, exact preview and safe public rendering', asyn
       await check(article.locator('em')).toHaveCount(0)
       await check(article.locator('a').first()).toHaveAttribute(
         'href',
-        'https://example.com/page?a=1&b=2',
+        '/articles/reference?a=1&b=2',
       )
     }
     await formatted(preview(page))
