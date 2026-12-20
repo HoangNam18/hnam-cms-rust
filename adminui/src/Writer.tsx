@@ -8,9 +8,10 @@ import Bold from '@tiptap/extension-bold'
 import Blockquote from '@tiptap/extension-blockquote'
 import Link from '@tiptap/extension-link'
 import HardBreak from '@tiptap/extension-hard-break'
+import HorizontalRule from '@tiptap/extension-horizontal-rule'
 import { BulletList, ListItem, OrderedList } from '@tiptap/extension-list'
 import { UndoRedo, Placeholder } from '@tiptap/extensions'
-import { Heading2, Bold as BoldIcon, List, ListOrdered, Quote, Link2, Undo2, Redo2 } from 'lucide-react'
+import { Heading2, Bold as BoldIcon, List, ListOrdered, Quote, Minus, Link2, Undo2, Redo2 } from 'lucide-react'
 import { documentFor, serialize, type Revision } from './content'
 import { useLanguage } from './i18n'
 
@@ -48,6 +49,7 @@ export default function Writer({
       }),
       ListItem.extend({ content: 'paragraph' }),
       HardBreak,
+      HorizontalRule,
       UndoRedo,
       Link.configure({
         openOnClick: false,
@@ -174,6 +176,14 @@ export default function Writer({
           onClick={() => editor.chain().focus().toggleBlockquote().run()}
         >
           <Quote />
+        </button>
+        <button
+          type="button"
+          title={t('Đường phân cách', 'Horizontal divider')}
+          disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote}
+          onClick={() => editor.chain().focus().setHorizontalRule().run()}
+        >
+          <Minus />
         </button>
         <button
           type="button"
