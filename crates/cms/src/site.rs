@@ -93,6 +93,7 @@ struct ApiError {
 }
 
 pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
+    let checkpoint_db = db.clone();
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
     let listener = TcpListener::bind(addr)
@@ -143,12 +144,31 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         }));
     let app = app.merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
-    axum::serve(
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
-    .await?;
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        let _ = stopping.send(());
+    });
+    let mut server = std::pin::pin!(std::future::IntoFuture::into_future(server));
+    tokio::select! {
+        result = &mut server => return result.map_err(Into::into),
+        _ = stopped => (),
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    tokio::time::timeout_at(deadline, &mut server)
+        .await
+        .context("HTTP shutdown timed out")??;
+    let checkpoint = spawn_blocking(move || content::checkpoint_after_shutdown(&checkpoint_db));
+    match tokio::time::timeout_at(deadline, checkpoint).await {
+        Ok(Ok(Ok(()))) => (),
+        Ok(Ok(Err(error))) => eprintln!("SQLite shutdown checkpoint: {error}"),
+        Ok(Err(error)) => eprintln!("SQLite shutdown checkpoint: {error}"),
+        Err(_) => eprintln!("SQLite shutdown checkpoint: timed out"),
+    }
     Ok(())
 }
 

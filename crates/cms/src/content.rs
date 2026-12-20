@@ -28,6 +28,14 @@ fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     Ok(connection)
 }
 
+pub(crate) fn checkpoint_after_shutdown(path: &Path) -> Result<()> {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::ZERO)?;
+    let busy: i32 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    ensure!(busy == 0, "database is busy; WAL retained");
+    Ok(())
+}
+
 pub fn open_for_write(path: &Path) -> Result<Connection> {
     let mut connection = open(
         path,

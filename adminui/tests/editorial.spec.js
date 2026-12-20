@@ -3,7 +3,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, statSync } from 'node:fs'
 
 test.setTimeout(360000)
 test.use({ actionTimeout: 30000 })
@@ -38,6 +38,8 @@ async function start(info, roles) {
   })
   return {
     url,
+    db,
+    server,
     stop: async () => {
       if (server.exitCode === null && server.signalCode === null) {
         const exit = once(server, 'exit')
@@ -444,6 +446,71 @@ test('account provisioning counts Unicode and rejects blank or oversized passwor
       expect(result.stderr).toContain('password must contain at least 12 Unicode characters')
       expect(result.stderr).not.toContain(value)
     }
+  }
+})
+
+test('SIGTERM drains an editorial write before checkpointing SQLite', async ({ page }, info) => {
+  test.skip(process.platform === 'win32', 'Requires POSIX SIGTERM.')
+  const { url, stop, db, server } = await start(info, ['publisher'])
+  const { DatabaseSync } = await import('node:sqlite')
+  const sqlite = new DatabaseSync(db)
+  try {
+    expect(sqlite.prepare('PRAGMA journal_mode = WAL').get().journal_mode).toBe('wal')
+    await login(page, url, 'publisher')
+    const cookies = await page.context().cookies()
+    const payload = JSON.stringify({
+      slug: 'before-stop', title: 'Before stop', body: 'In-flight draft.',
+    })
+    const headers = {
+      Origin: url,
+      Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; '),
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+    }
+    const { request } = await import('node:http')
+    const response = new Promise((resolve, reject) => {
+      const req = request(url + '/api/v1/articles', { method: 'POST', headers }, resolve)
+      req.on('error', reject)
+      req.flushHeaders()
+      // Leave the request body pending while the process starts draining.
+      setTimeout(() => {
+        server.kill('SIGTERM')
+        setTimeout(() => req.end(payload), 100)
+      }, 250)
+    })
+    const reply = await response
+    expect(reply.statusCode).toBe(201)
+    reply.resume()
+    await stop()
+    expect(statSync(db + '-wal', { throwIfNoEntry: false })?.size ?? 0).toBe(0)
+    expect(sqlite.prepare('PRAGMA integrity_check').get().integrity_check).toBe('ok')
+    expect(sqlite.prepare('SELECT slug FROM articles').get().slug).toBe('before-stop')
+  } finally {
+    sqlite.close()
+    await stop()
+  }
+})
+
+test('a competing SQLite writer leaves WAL recoverable at shutdown', async ({}, info) => {
+  test.skip(process.platform === 'win32', 'Requires POSIX SIGTERM.')
+  const { stop, db, server } = await start(info, ['publisher'])
+  const { DatabaseSync } = await import('node:sqlite')
+  const sqlite = new DatabaseSync(db)
+  let logs = ''
+  server.stderr.on('data', (chunk) => { logs += chunk })
+  try {
+    expect(sqlite.prepare('PRAGMA journal_mode = WAL').get().journal_mode).toBe('wal')
+    sqlite.exec('CREATE TABLE checkpoint_fixture (id INTEGER)')
+    sqlite.exec('INSERT INTO checkpoint_fixture VALUES (1)')
+    sqlite.exec('BEGIN IMMEDIATE')
+    const time = Date.now()
+    await stop()
+    expect(Date.now() - time).toBeLessThan(5000)
+    expect(logs).toContain('SQLite shutdown checkpoint')
+    expect(sqlite.prepare('SELECT id FROM checkpoint_fixture').get().id).toBe(1)
+  } finally {
+    sqlite.close()
+    await stop()
   }
 })
 
