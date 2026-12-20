@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -416,6 +416,34 @@ test('public HTML has its own content and referrer policies', async ({ page }, i
     }
   } finally {
     await stop()
+  }
+})
+
+test('account provisioning counts Unicode and rejects blank or oversized passwords', ({}, info) => {
+  const bin = resolve(process.env.CMS_BIN)
+  mkdirSync(info.outputDir, { recursive: true })
+  const db = info.outputPath('passwords.db')
+  const values = [
+    ['aaaaaaaaaaa', false],
+    ['aaaaaaaaaaaa', true],
+    ['đ'.repeat(11), false],
+    ['đ'.repeat(12), true],
+    ['\u2003'.repeat(12), false],
+    ['a'.repeat(1024), true],
+    ['a'.repeat(1025), false],
+  ]
+  for (const [index, [value, accepted]] of values.entries()) {
+    const result = spawnSync(bin, [
+      '-db', db, 'user', 'create', '-username', `candidate-${index}`, '-role', 'editor',
+    ], { input: value + '\n', encoding: 'utf8', timeout: 30000 })
+    expect(result.error).toBeUndefined()
+    if (accepted) {
+      expect(result.status).toBe(0)
+    } else {
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('password must contain at least 12 Unicode characters')
+      expect(result.stderr).not.toContain(value)
+    }
   }
 })
 
