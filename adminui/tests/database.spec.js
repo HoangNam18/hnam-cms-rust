@@ -110,7 +110,8 @@ test('content import round-trips a snapshot and rolls back a failed write', ({},
   draft(source, 'first-published')
   cli(source, 'publish', '--slug', 'first-published')
   writeFileSync(file, 'A later, unpublished revision')
-  cli(source, 'edit', '--slug', 'first-published', '--title', 'Draft change', '--file', file, '--version', '2')
+  const currentVersion = exported(source).articles[0].lock_version
+  cli(source, 'edit', '--slug', 'first-published', '--title', 'Draft change', '--file', file, '--version', String(currentVersion))
   draft(source, 'second-draft')
   const snapshot = exported(source)
   writeFileSync(input, JSON.stringify(snapshot))
