@@ -406,7 +406,7 @@ fn api_server_error(error: impl std::fmt::Display) -> Response {
 }
 
 fn render(site: &Site, data: minijinja::Value) -> Response {
-    match site
+    let mut response = match site
         .templates
         .get_template(PAGE)
         .and_then(|page| page.render(data))
@@ -421,7 +421,15 @@ fn render(site: &Site, data: minijinja::Value) -> Response {
         )
             .into_response(),
         Err(error) => server_error(error),
+    };
+    if response.status().is_success() {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"));
+        response.headers_mut().insert(
+            header::REFERRER_POLICY,
+            header::HeaderValue::from_static("strict-origin-when-cross-origin"),
+        );
     }
+    response
 }
 
 fn server_error(error: impl std::fmt::Display) -> Response {

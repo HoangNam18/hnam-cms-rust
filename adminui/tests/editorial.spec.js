@@ -393,6 +393,32 @@ test('editorial dialogs and conflicts leave keyboard focus usable', async ({ pag
   }
 })
 
+test('public HTML has its own content and referrer policies', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Policy example', 'Formatted article.')
+    await save(page)
+    const history = await (await page.request.get(url + '/api/v1/articles/policy-example')).json()
+    const draft = await page.request.get(
+      url + '/api/v1/articles/policy-example/preview/' + history.draft_revision_id)
+    expect(draft.headers()['content-security-policy']).toMatch(/(?:^|; )sandbox(?:;|$)/)
+    expect(draft.headers()['x-robots-tag']).toBe('noindex')
+    await publish(page, 'Policy example')
+    for (const path of ['/', '/articles/policy-example']) {
+      const response = await page.goto(url + path)
+      const policy = response.headers()['content-security-policy'].split('; ')
+      for (const expected of ["script-src 'none'", "object-src 'none'", "base-uri 'self'",
+        "style-src 'unsafe-inline'"]) expect(policy).toContain(expected)
+      expect(response.headers()['referrer-policy']).toBe('strict-origin-when-cross-origin')
+      expect(await page.locator('body').evaluate((body) => getComputedStyle(body).marginTop))
+        .not.toBe('8px')
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
