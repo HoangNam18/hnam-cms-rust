@@ -7,13 +7,14 @@ import Heading from '@tiptap/extension-heading'
 import Bold from '@tiptap/extension-bold'
 import Italic from '@tiptap/extension-italic'
 import Code from '@tiptap/extension-code'
+import CodeBlock from '@tiptap/extension-code-block'
 import Blockquote from '@tiptap/extension-blockquote'
 import Link from '@tiptap/extension-link'
 import HardBreak from '@tiptap/extension-hard-break'
 import HorizontalRule from '@tiptap/extension-horizontal-rule'
 import { BulletList, ListItem, OrderedList } from '@tiptap/extension-list'
 import { UndoRedo, Placeholder } from '@tiptap/extensions'
-import { Heading2, Bold as BoldIcon, Italic as ItalicIcon, Code as CodeIcon, List, ListOrdered, Quote, Minus, Link2, Undo2, Redo2 } from 'lucide-react'
+import { Heading2, Bold as BoldIcon, Italic as ItalicIcon, Code as CodeIcon, SquareCode, List, ListOrdered, Quote, Minus, Link2, Undo2, Redo2 } from 'lucide-react'
 import { documentFor, serialize, type Revision } from './content'
 import { useLanguage } from './i18n'
 
@@ -45,6 +46,7 @@ export default function Writer({
       Bold,
       Italic,
       Code.extend({ excludes: '' }),
+      CodeBlock,
       Blockquote.extend({ content: 'paragraph+' }),
       BulletList,
       OrderedList.extend({
@@ -82,6 +84,8 @@ export default function Writer({
         bold: editor.isActive('bold'),
         italic: editor.isActive('italic'),
         code: editor.isActive('code'),
+        codeBlock: editor.isActive('codeBlock'),
+        language: editor.getAttributes('codeBlock').language ?? '',
         blockquote: editor.isActive('blockquote'),
         bulletList: editor.isActive('bulletList'),
         orderedList: editor.isActive('orderedList'),
@@ -209,6 +213,15 @@ export default function Writer({
         </button>
         <button
           type="button"
+          title={t('Khối mã', 'Code block')}
+          aria-pressed={toolbar.codeBlock}
+          disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote}
+          onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+        >
+          <SquareCode />
+        </button>
+        <button
+          type="button"
           title={t('Liên kết', 'Link')}
           disabled={toolbar.selectionEmpty && !toolbar.link}
           aria-pressed={toolbar.link}
@@ -234,6 +247,20 @@ export default function Writer({
           <Redo2 />
         </button>
       </div>
+      {toolbar.codeBlock && (
+        <label>
+          {t('Ngôn ngữ mã', 'Code language')}{' '}
+          <input
+            aria-label={t('Ngôn ngữ mã', 'Code language')}
+            value={toolbar.language}
+            maxLength={32}
+            onChange={(event) => {
+              const language = event.currentTarget.value
+              editor.commands.updateAttributes('codeBlock', { language: language || null })
+            }}
+          />
+        </label>
+      )}
       <EditorContent editor={editor} />
       <dialog ref={modal} className="link-dialog">
         <form

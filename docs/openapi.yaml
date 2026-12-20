@@ -703,6 +703,11 @@ components:
             - blockquote
             - ordered
             - divider
+            - code
+          language:
+            type: string
+            pattern: '^([A-Za-z0-9][A-Za-z0-9_+-]{0,31})?$'
+            description: Optional code-block language identifier.
           runs:
             type: array
             items:
@@ -711,14 +716,33 @@ components:
         - kind
         - runs
         additionalProperties: false
-        if:
-          properties:
-            kind:
-              const: divider
-        then:
-          properties:
-            runs:
-              maxItems: 0
+        allOf:
+        - if:
+            properties:
+              kind:
+                const: divider
+          then:
+            properties:
+              runs:
+                maxItems: 0
+        - if:
+            properties:
+              kind:
+                const: code
+          then:
+            properties:
+              runs:
+                maxItems: 1
+                description: A single unformatted run of up to 64 KiB in UTF-8.
+                items:
+                  properties:
+                    href: {const: ''}
+                    bold: {const: false}
+                    italic: {const: false}
+                    code: {const: false}
+          else:
+            properties:
+              language: {const: ''}
     CreateDraft:
       type: object
       properties:
