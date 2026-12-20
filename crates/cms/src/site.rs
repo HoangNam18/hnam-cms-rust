@@ -112,6 +112,7 @@ pub async fn serve(
     origin: Option<&str>,
     metrics_addr: Option<&str>,
     templates_dir: Option<&std::path::Path>,
+    trusted_proxies: Vec<crate::admin::TrustedProxy>,
 ) -> Result<()> {
     let checkpoint_db = db.clone();
     let mut templates = Environment::new();
@@ -173,7 +174,7 @@ pub async fn serve(
         }));
     let app = app
         .layer(axum::middleware::from_fn(etag::conditional_pages))
-        .merge(crate::admin::routes(db, address, origin)?);
+        .merge(crate::admin::routes(db, address, origin, trusted_proxies)?);
     eprintln!("Serving CMS at http://{address}");
     let (stopping, stopped) = tokio::sync::oneshot::channel();
     let (app, _metrics) = match metrics_addr {

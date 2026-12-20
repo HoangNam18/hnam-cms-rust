@@ -1377,6 +1377,38 @@ test('article list, status filters, literal search and pagination', async ({ pag
   }
 })
 
+test('login throttling keeps separate proxy-forwarded client addresses when configured', async ({ request }, info) => {
+  const { url, stop } = await start(info, ['editor'], ['--trusted-proxy', '127.0.0.1/32'])
+  try {
+    const login = (address, suppliedPassword) => request.post(url + '/api/v1/auth/login', {
+      headers: { Origin: url, 'X-Forwarded-For': address },
+      data: { username: 'editor', password: suppliedPassword },
+    })
+    for (let i = 0; i < 5; i++) {
+      expect((await login('192.0.2.20', 'incorrect')).status()).toBe(401)
+    }
+    expect((await login('192.0.2.20', password)).status()).toBe(429)
+    expect((await login('192.0.2.21', password)).status()).toBe(200)
+  } finally {
+    await stop()
+  }
+})
+
+test('login ignores forwarded client addresses without a trusted peer', async ({ request }, info) => {
+  const { url, stop } = await start(info, ['editor'])
+  try {
+    for (let i = 0; i < 6; i++) {
+      const response = await request.post(url + '/api/v1/auth/login', {
+        headers: { Origin: url, 'X-Forwarded-For': '192.0.2.' + (20 + i) },
+        data: { username: 'editor', password: 'incorrect' },
+      })
+      expect(response.status()).toBe(i < 5 ? 401 : 429)
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('sign-ins from a shared address retain only failed attempts', async ({ request }, info) => {
   const { url, stop } = await start(info, ['editor', 'publisher'])
   const signIn = (username, value) =>

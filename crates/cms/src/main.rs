@@ -70,6 +70,8 @@ enum Command {
         metrics_addr: Option<String>,
         #[arg(long)]
         templates_dir: Option<PathBuf>,
+        #[arg(long)]
+        trusted_proxy: Vec<admin::TrustedProxy>,
     },
     /// Save a new unpublished article from a UTF-8 text file.
     Draft {
@@ -213,6 +215,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "out"
                     | "metrics-addr"
                     | "templates-dir"
+                    | "trusted-proxy"
             )
         ) {
             *expect_value = name == flag;
@@ -273,6 +276,7 @@ fn run(cli: Cli) -> Result<()> {
             origin,
             metrics_addr,
             templates_dir,
+            trusted_proxy,
         } => {
             drop(content::open_for_write(&db)?);
             tokio::runtime::Runtime::new()?.block_on(site::serve(
@@ -281,6 +285,7 @@ fn run(cli: Cli) -> Result<()> {
                 origin.as_deref(),
                 metrics_addr.as_deref(),
                 templates_dir.as_deref(),
+                trusted_proxy,
             ))?;
         }
         Command::Draft { slug, title, file } => {
