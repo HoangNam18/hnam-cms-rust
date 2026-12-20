@@ -9,6 +9,7 @@ mod archive;
 pub use archive::list_published_between;
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
+const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 mod search;
@@ -31,6 +32,7 @@ pub struct Article {
 
 mod export;
 pub use export::export_json;
+pub(crate) mod database;
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
@@ -64,7 +66,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
     let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current == 6 {
+    if current == SCHEMA_VERSION {
         return Ok(connection);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -81,7 +83,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3..=6 => (),
+        3..=SCHEMA_VERSION => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     if version < 4 {
