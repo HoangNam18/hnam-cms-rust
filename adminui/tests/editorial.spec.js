@@ -142,6 +142,40 @@ test('unsaved edits are guarded until the draft is written', async ({ page }, in
   }
 })
 
+test('blockquote survives editing, preview and publication', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Quoted article', 'An attributed quote.')
+    await button(page, 'Trích dẫn').click()
+    await check(body(page).locator('blockquote')).toHaveText('An attributed quote.')
+    await save(page)
+    await open(page, 'Quoted article')
+    await check(body(page).locator('blockquote')).toHaveText('An attributed quote.')
+
+    await button(page, 'Xuất bản').click()
+    await check(preview(page).locator('article blockquote')).toHaveText('An attributed quote.')
+    await button(page, 'Xác nhận xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+    await page.goto(url + '/articles/quoted-article')
+    await check(page.locator('article blockquote')).toHaveText('An attributed quote.')
+
+    const api = url + '/api/v1/articles'
+    for (const [text, extra] of [['Invalid fields', { html: '<p>unexpected</p>' }], ['x'.repeat(2 ** 20 + 1), {}]]) {
+      const response = await page.request.post(api, {
+        headers: { Origin: url },
+        data: {
+          slug: 'invalid-quote', title: 'Invalid quote', body: text,
+          blocks: [{ kind: 'blockquote', runs: [{ text }], ...extra }],
+        },
+      })
+      expect(response.status()).toBe(400)
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {

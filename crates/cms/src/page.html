@@ -34,6 +34,7 @@
       {% if blocks %}
         {% for block in blocks %}
           {% if block.kind == 'bullet' %}{% if loop.first or blocks[loop.index0 - 1].kind != 'bullet' %}<ul>{% endif %}<li>{{ runs(block) }}</li>{% if loop.last or blocks[loop.index].kind != 'bullet' %}</ul>{% endif %}
+          {% elif block.kind == 'blockquote' %}<blockquote><p>{{ runs(block) }}</p></blockquote>
           {% elif block.kind == 'heading' %}<h2>{{ runs(block) }}</h2>
           {% else %}<p>{{ runs(block) }}</p>{% endif %}
         {% endfor %}
