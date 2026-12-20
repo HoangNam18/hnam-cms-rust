@@ -87,6 +87,61 @@ async function shot(page, info, name) {
   await page.screenshot({ path: info.outputPath(name + '.png'), fullPage: true })
 }
 
+test('unsaved edits are guarded until the draft is written', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['editor'])
+  try {
+    await login(page, url, 'editor')
+    await compose(page, 'First article', 'First draft.')
+    await save(page)
+    await button(page, 'Bài viết').click()
+    await compose(page, 'Second article', 'Second draft.')
+    await save(page)
+
+    await body(page).fill('Pending changes.')
+    const discardDialog = page.waitForEvent('dialog', { timeout: 6000 })
+    const leave = button(page, 'Bài viết').click()
+    const discard = await discardDialog
+    await discard.dismiss()
+    await leave
+    expect(discard.type()).toBe('confirm')
+    await check(body(page)).toHaveText('Pending changes.')
+
+    const unloadDialog = page.waitForEvent('dialog', { timeout: 6000 })
+    const reload = page.evaluate(() => setTimeout(() => location.reload(), 0))
+    const unload = await unloadDialog
+    await unload.dismiss()
+    await reload
+    expect(unload.type()).toBe('beforeunload')
+    await check(body(page)).toHaveText('Pending changes.')
+
+    // Simulate the editor losing its follow-up read after the server commits the edit.
+    await page.route(url + '/api/v1/articles/second-article', (route) =>
+      route.fulfill({ status: 503, body: 'Temporarily unavailable' }), { times: 1 })
+    await button(page, 'Lưu nháp').click()
+    await check(page.getByRole('alert')).toBeVisible()
+    await check(page.getByText('Chưa lưu', { exact: true })).toHaveCount(0)
+    await check(button(page, 'Lưu nháp')).toBeDisabled()
+    await button(page, 'Tải bản mới').click()
+    await check(body(page)).toHaveText('Pending changes.')
+    await check(page.getByRole('alert')).toHaveCount(0)
+
+    const unexpected = []
+    page.on('dialog', async (dialog) => {
+      unexpected.push(dialog.type())
+      await dialog.accept()
+    })
+    await button(page, 'Bài viết').click()
+    await page.locator('.story').filter({ hasText: 'First article' }).click()
+    await check(body(page)).toHaveText('First draft.')
+    await page.reload()
+    await page.locator('.story').filter({ hasText: 'Second article' }).click()
+    await check(body(page)).toHaveText('Pending changes.')
+    expect(unexpected).toEqual([])
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
