@@ -493,7 +493,7 @@ test('SIGTERM drains an editorial write before checkpointing SQLite', async ({ p
 
 test('a competing SQLite writer leaves WAL recoverable at shutdown', async ({}, info) => {
   test.skip(process.platform === 'win32', 'Requires POSIX SIGTERM.')
-  const { stop, db, server } = await start(info, ['publisher'])
+  const { url, stop, db, server } = await start(info, ['publisher'])
   const { DatabaseSync } = await import('node:sqlite')
   const sqlite = new DatabaseSync(db)
   let logs = ''
@@ -503,8 +503,13 @@ test('a competing SQLite writer leaves WAL recoverable at shutdown', async ({}, 
     sqlite.exec('CREATE TABLE checkpoint_fixture (id INTEGER)')
     sqlite.exec('INSERT INTO checkpoint_fixture VALUES (1)')
     sqlite.exec('BEGIN IMMEDIATE')
+    // Wait until HTTP is serving and the shutdown signal handler is installed.
+    expect((await fetch(url, { headers: { Connection: 'close' } })).ok).toBe(true)
+    const closed = once(server, 'close')
     const time = Date.now()
     await stop()
+    const [code, signal] = await closed
+    expect([code, signal]).toEqual([0, null])
     expect(Date.now() - time).toBeLessThan(5000)
     expect(logs).toContain('SQLite shutdown checkpoint')
     expect(sqlite.prepare('SELECT id FROM checkpoint_fixture').get().id).toBe(1)
