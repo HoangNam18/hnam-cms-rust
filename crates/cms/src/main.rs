@@ -6,6 +6,8 @@ mod revisions;
 mod schedules;
 mod site;
 mod sitemap;
+#[cfg(test)]
+mod input_properties;
 
 use std::{
     env,
