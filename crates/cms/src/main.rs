@@ -33,6 +33,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show or update the default and enabled site locales.
+    Locales {
+        #[arg(long)]
+        default: Option<String>,
+        #[arg(long)]
+        enabled: Option<String>,
+    },
     /// Inspect the SQLite database.
     Db {
         #[command(subcommand)]
@@ -220,6 +227,10 @@ fn read_body(path: &Path) -> Result<String> {
 fn run(cli: Cli) -> Result<()> {
     let db = std::path::absolute(&cli.db).context("resolve SQLite path")?;
     match cli.command {
+        Command::Locales { default, enabled } => {
+            let settings = content::locales::manage(&db, default.as_deref(), enabled.as_deref())?;
+            println!("{}", serde_json::to_string(&settings)?);
+        }
         Command::Db {
             action: DatabaseCommand::Status { json },
         } => {
