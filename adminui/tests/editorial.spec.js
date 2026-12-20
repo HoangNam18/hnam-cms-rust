@@ -617,6 +617,7 @@ test('review notes stay private and keep an annotated revision available', async
     const notes = await (await page.request.get(endpoint)).json()
     expect(notes).toMatchObject([{ author: 'publisher', text }])
 
+    await expect(body(page)).toHaveAttribute('contenteditable', 'true')
     await body(page).fill('A later unpublished revision.')
     await save(page)
     const result = execFileSync(resolve(process.env.CMS_BIN),
