@@ -255,8 +255,7 @@ test('inline marks and links survive draft save and publication', async ({ page 
   try {
     await login(page, url, 'publisher')
     await compose(page, 'Inline marks', '<literal>')
-    await body(page).press('Home')
-    await body(page).press('Shift+End')
+    await body(page).press('ControlOrMeta+a')
     await button(page, 'In đậm').click()
     await button(page, 'In nghiêng').click()
     await button(page, 'Mã nội dòng').click()
