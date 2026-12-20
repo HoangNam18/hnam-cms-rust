@@ -93,6 +93,38 @@ pub fn create_user(
     Ok(())
 }
 
+pub fn session_expiries(connection: &Connection, username: &str) -> Result<Vec<i64>> {
+    let user: i64 = connection
+        .query_row(
+            "SELECT id FROM users WHERE username = ?1",
+            [username],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    let mut query = connection.prepare(
+        "SELECT expires_at FROM sessions WHERE user_id = ?1 AND expires_at > ?2 ORDER BY expires_at",
+    )?;
+    Ok(query
+        .query_map(params![user, now()?], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn revoke_sessions(connection: &mut Connection, username: &str) -> Result<usize> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let user: i64 = tx
+        .query_row(
+            "SELECT id FROM users WHERE username = ?1",
+            [username],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    let count = tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user])?;
+    tx.commit()?;
+    Ok(count)
+}
+
 pub fn disable_user(connection: &mut Connection, username: &str) -> Result<()> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let count = tx.execute(

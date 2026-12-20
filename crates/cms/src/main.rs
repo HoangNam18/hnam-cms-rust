@@ -105,6 +105,16 @@ enum UserCommand {
         #[arg(long)]
         role: String,
     },
+    /// List active session expiries without exposing credentials.
+    Sessions {
+        #[arg(long)]
+        username: String,
+    },
+    /// Revoke all sessions for an account.
+    RevokeSessions {
+        #[arg(long)]
+        username: String,
+    },
     /// Disable an account and revoke its sessions.
     Disable {
         #[arg(long)]
@@ -246,6 +256,22 @@ fn run(cli: Cli) -> Result<()> {
                     let result = auth::create_user(&connection, &username, &role, secret);
                     password.fill(0);
                     result?;
+                }
+                UserCommand::Sessions { username } => {
+                    let expiries = auth::session_expiries(&connection, &username)?;
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "username": username, "count": expiries.len(), "expires_at": expiries,
+                        })
+                    );
+                }
+                UserCommand::RevokeSessions { username } => {
+                    let count = auth::revoke_sessions(&mut connection, &username)?;
+                    println!(
+                        "{}",
+                        serde_json::json!({"username": username, "revoked": count})
+                    );
                 }
                 UserCommand::Disable { username } => {
                     auth::disable_user(&mut connection, &username)?

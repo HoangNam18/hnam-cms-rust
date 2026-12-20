@@ -563,6 +563,31 @@ test('an editor duplicates a selected revision into an unpublished version-one a
   }
 })
 
+test('operator can list and revoke all sessions without disclosing tokens', async ({ browser }, info) => {
+  const { url, stop, db } = await start(info, ['editor', 'publisher'])
+  const contexts = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext()])
+  try {
+    const [first, second, other] = await Promise.all(contexts.map(context => context.newPage()))
+    await login(first, url, 'editor')
+    await login(second, url, 'editor')
+    await login(other, url, 'publisher')
+    const command = (action, username = 'editor') => JSON.parse(execFileSync(resolve(process.env.CMS_BIN),
+      ['-db', db, 'user', action, '-username', username], { encoding: 'utf8', timeout: 30000 }))
+    const sessions = command('sessions')
+    expect(sessions).toEqual({ username: 'editor', count: 2, expires_at: [expect.any(Number), expect.any(Number)] })
+    expect(sessions.expires_at.every(expiry => expiry > Date.now() / 1000)).toBe(true)
+    expect(command('revoke-sessions')).toEqual({ username: 'editor', revoked: 2 })
+    expect(command('sessions')).toEqual({ username: 'editor', count: 0, expires_at: [] })
+    for (const page of [first, second]) {
+      expect((await page.request.get(url + '/api/v1/auth/me')).status()).toBe(401)
+    }
+    expect((await other.request.get(url + '/api/v1/auth/me')).status()).toBe(200)
+  } finally {
+    await Promise.all(contexts.map(context => context.close()))
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
