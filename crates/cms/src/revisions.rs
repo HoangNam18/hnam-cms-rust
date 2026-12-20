@@ -251,7 +251,18 @@ pub(crate) fn prune(db: &mut Connection, slug: &str, keep: u32, dry_run: bool) -
         .optional()?
         .ok_or(ClientError::NotFound)?;
     let ids = {
-        let mut query = tx.prepare(include_str!("prune.sql"))?;
+        let has_notes: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'revision_notes')", [], |row| row.get(0),
+        )?;
+        let statement = include_str!("prune.sql");
+        let guarded;
+        let statement = if has_notes {
+            guarded = statement.replace("ORDER BY r.id;", "AND NOT EXISTS (SELECT 1 FROM revision_notes n WHERE n.revision_id = r.id) ORDER BY r.id;");
+            guarded.as_str()
+        } else {
+            statement
+        };
+        let mut query = tx.prepare(statement)?;
         query
             .query_map(params![article, keep], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?

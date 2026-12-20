@@ -19,6 +19,7 @@ import {
 import type { User, Listing, History, Revision, State } from './content'
 import { useLanguage } from './i18n'
 import Writer, { type WriterHandle } from './Writer'
+import RevisionNotes from './RevisionNotes'
 import Comparison from './Comparison'
 import SignIn from './SignIn'
 import ArticleList from './ArticleList'
@@ -759,6 +760,15 @@ export default function App() {
                           </button>
                         ))}
                       </div>
+                      <RevisionNotes
+                        key={slug}
+                        article={articleURL(slug)}
+                        revisions={history.revisions}
+                        busy={busy}
+                        date={date}
+                        request={request}
+                        run={run}
+                      />
                     </div>
                   ) : null}
                 </aside>

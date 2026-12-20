@@ -37,6 +37,7 @@ pub(crate) mod database;
 pub(crate) mod features;
 pub(crate) mod import;
 pub(crate) mod locales;
+pub(crate) mod review_notes;
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
@@ -70,7 +71,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
     let (current, ready): (i64, bool) = connection.query_row(
-        "SELECT user_version, (SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('article_features', 'revision_descriptions')) = 2
+        "SELECT user_version, (SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('article_features', 'revision_descriptions', 'revision_notes')) = 3
          FROM pragma_user_version",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     )?;

@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod proxy;
+mod review_notes;
 pub(crate) use proxy::TrustedProxy;
 
 struct Attempt {
@@ -104,6 +105,10 @@ pub fn routes(
         .route("/api/v1/articles/{slug}/preview/{id}", get(dispatch))
         .route("/api/v1/articles/{slug}", get(dispatch))
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
+        .route(
+            "/api/v1/articles/{slug}/revisions/{id}/notes",
+            get(dispatch).post(dispatch),
+        )
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
         .route("/api/v1/articles/{slug}/featured", put(dispatch))
         .route("/api/v1/articles/{slug}/duplicate", post(dispatch))
@@ -380,6 +385,9 @@ async fn dispatch(
     }
     let slug = params.remove("slug").unwrap_or_default();
     match matched.as_str() {
+        "/api/v1/articles/{slug}/revisions/{id}/notes" => {
+            review_notes::dispatch(&admin, slug, params.get("id"), token, request).await
+        }
         "/api/v1/articles/{slug}/featured" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]

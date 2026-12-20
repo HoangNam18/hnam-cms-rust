@@ -590,6 +590,49 @@ test('operator can list and revoke all sessions without disclosing tokens', asyn
   }
 })
 
+test('review notes stay private and keep an annotated revision available', async ({ page, request }, info) => {
+  const { url, db, stop } = await start(info, ['publisher'])
+  const article = url + '/api/v1/articles/review-notes'
+  const text = 'Private editorial note for the second revision.'
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Review notes', 'Published text.')
+    await save(page)
+    await publish(page, 'Review notes')
+    await body(page).fill('First unpublished revision.')
+    await save(page)
+    const current = await (await page.request.get(article)).json()
+    const id = current.draft_revision_id
+    const endpoint = article + '/revisions/' + id + '/notes'
+    expect((await request.get(endpoint)).status()).toBe(401)
+    expect((await page.request.post(endpoint, { data: { text } })).status()).toBe(403)
+    expect((await page.request.post(endpoint, {
+      headers: { Origin: url }, data: { text: 'ậ'.repeat(501) },
+    })).status()).toBe(400)
+
+    await page.getByLabel('Phiên bản để ghi chú').selectOption(String(id))
+    await page.getByRole('textbox', { name: 'Ghi chú duyệt' }).fill(text)
+    await button(page, 'Thêm ghi chú').click()
+    await expect(page.getByText(text, { exact: true })).toBeVisible()
+    const notes = await (await page.request.get(endpoint)).json()
+    expect(notes).toMatchObject([{ author: 'publisher', text }])
+
+    await body(page).fill('A later unpublished revision.')
+    await save(page)
+    const result = execFileSync(resolve(process.env.CMS_BIN),
+      ['--db', db, 'revisions', 'prune', '--slug', 'review-notes', '--keep', '0', '--dry-run'],
+      { encoding: 'utf8', timeout: 30000 })
+    expect(JSON.parse(result)).not.toContain(id)
+    expect(await (await page.request.get(endpoint)).json()).toHaveLength(1)
+
+    for (const route of ['/articles/review-notes', '/sitemap.xml', '/api/v1/public/articles/review-notes']) {
+      expect(await (await request.get(url + route)).text()).not.toContain(text)
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('SEO descriptions only reach public HTML after publishing the matching revision', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
