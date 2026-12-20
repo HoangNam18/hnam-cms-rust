@@ -283,6 +283,48 @@ paths:
           $ref: '#/components/responses/Media'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/duplicate:
+    post:
+      operationId: duplicateRevision
+      summary: Copy a chosen article revision into a new unpublished article
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                slug:
+                  $ref: '#/components/schemas/Slug'
+                revision:
+                  type: integer
+                  minimum: 1
+              required: [slug, revision]
+              additionalProperties: false
+      responses:
+        '201':
+          description: Created an independent draft with version 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleCreated'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/Media'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/articles/{slug}/publish:
     post:
       operationId: publish
