@@ -55,6 +55,22 @@ static LINK: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid link pattern")
 });
 
+fn valid_link(href: &str) -> bool {
+    if href.is_empty() {
+        return true;
+    }
+    if href.len() > 2048
+        || href.contains(['<', '>', '"', '\\'])
+        || href.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+    if href.starts_with('/') {
+        return !href.starts_with("//");
+    }
+    LINK.is_match(href)
+}
+
 const MAX_CODE_BYTES: usize = 64 << 10;
 
 static CODE_LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
@@ -110,10 +126,7 @@ impl Metadata {
             }
             for run in &block.runs {
                 ensure!(
-                    !run.text.is_empty()
-                        && !run.text.contains('\0')
-                        && (run.href.is_empty()
-                            || (run.href.len() <= 2048 && LINK.is_match(&run.href))),
+                    !run.text.is_empty() && !run.text.contains('\0') && valid_link(&run.href),
                     ClientError::Invalid
                 );
                 plain.push_str(&run.text);
@@ -242,6 +255,75 @@ mod tests {
             assert_eq!(metadata.encode("Đọc").is_ok(), valid, "{href}");
             assert!(metadata.encode("Khác").is_err());
         }
+    }
+
+    #[test]
+    fn rejected_links_leave_the_revision_history_unchanged() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = crate::content::open_for_write(&tmp.path().join("cms.db"))?;
+        let slug = "link-fixture";
+        crate::content::create_draft(
+            &mut db,
+            slug,
+            "Link fixture",
+            "Initial text",
+            Metadata::default(),
+        )?;
+        let mut edit = |href: &str, version| {
+            let blocks = decode(Some(
+                serde_json::json!([{
+                    "kind": "paragraph", "runs": [{"text": "Read more", "href": href}]
+                }])
+                .to_string(),
+            ))?;
+            crate::revisions::save_draft(
+                &mut db,
+                slug,
+                "Link fixture",
+                "Read more",
+                version,
+                Metadata {
+                    blocks,
+                    ..Metadata::default()
+                },
+            )
+        };
+        let oversized = "/".to_owned() + &"a".repeat(2048);
+        for href in [
+            "javascript:",
+            "JaVaScRiPt:",
+            "data:",
+            "vbscript:",
+            "ftp://example.test",
+            " https://example.test",
+            "https://example.test/\titem",
+            "https://example.test/\nitem",
+            "/news/\u{a0}item",
+            "/news/\0item",
+            "//example.test/path",
+            "/\\example.test/path",
+            "https://user@example.test",
+            &oversized,
+        ] {
+            let error = edit(href, 1).expect_err("invalid href written to history");
+            assert!(matches!(error.downcast_ref(), Some(ClientError::Invalid)));
+        }
+        for (version, href) in [
+            "https://example.test/?q=one&lang=vi",
+            "http://example.test",
+            "/articles/site-news?q=1#start",
+            "/",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            edit(href, i64::try_from(version)? + 1)?;
+        }
+        let history = crate::revisions::history(&db, slug)?;
+        let value = serde_json::to_value(history)?;
+        assert_eq!(value["lock_version"], 5);
+        assert_eq!(value["revisions"].as_array().unwrap().len(), 5);
+        Ok(())
     }
 
     #[test]
