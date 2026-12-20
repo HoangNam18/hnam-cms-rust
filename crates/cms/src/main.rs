@@ -109,6 +109,15 @@ enum Command {
     },
     /// Write a read-only JSON content snapshot to stdout.
     ExportJson,
+    /// Import or validate a versioned content snapshot.
+    ImportJson {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        withdrawal_actor: Option<String>,
+    },
     /// Manage local editorial accounts.
     User {
         #[command(subcommand)]
@@ -326,6 +335,15 @@ fn run(cli: Cli) -> Result<()> {
         Command::ExportJson => {
             use std::io::Write as _;
             writeln!(io::stdout().lock(), "{}", content::export_json(&db)?)?;
+        }
+        Command::ImportJson {
+            file,
+            dry_run,
+            withdrawal_actor,
+        } => {
+            let report =
+                content::import::import_json(&db, &file, withdrawal_actor.as_deref(), dry_run)?;
+            println!("{}", serde_json::to_string(&report)?);
         }
         Command::Revisions { slug, action } => {
             if let Some(RevisionAction::Prune {
