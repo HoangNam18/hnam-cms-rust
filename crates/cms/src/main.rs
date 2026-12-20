@@ -2,8 +2,6 @@ mod admin;
 mod auth;
 mod content;
 mod editorial;
-#[cfg(test)]
-mod input_properties;
 mod revisions;
 mod schedules;
 mod site;
@@ -20,6 +18,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
+
+#[cfg(test)]
+mod input_properties;
 
 #[derive(Parser)]
 #[command(version, about = "Self-hosted CMS for publishing articles")]
