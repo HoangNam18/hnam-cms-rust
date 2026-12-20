@@ -20,6 +20,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 
+#[cfg(test)]
+mod input_properties;
+
 #[derive(Parser)]
 #[command(version, about = "Self-hosted CMS for publishing articles")]
 struct Cli {
