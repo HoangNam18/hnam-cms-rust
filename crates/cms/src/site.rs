@@ -154,14 +154,22 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         let _ = stopping.send(());
     });
     let mut server = std::pin::pin!(std::future::IntoFuture::into_future(server));
-    tokio::select! {
-        result = &mut server => return result.map_err(Into::into),
-        _ = stopped => (),
-    }
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    tokio::time::timeout_at(deadline, &mut server)
-        .await
-        .context("HTTP shutdown timed out")??;
+    let shutdown_timeout = std::time::Duration::from_secs(5);
+    let deadline = tokio::select! {
+        result = &mut server => {
+            // With no active connections the server can finish in the same
+            // poll that observes the shutdown signal.
+            result?;
+            tokio::time::Instant::now() + shutdown_timeout
+        }
+        _ = stopped => {
+            let deadline = tokio::time::Instant::now() + shutdown_timeout;
+            tokio::time::timeout_at(deadline, &mut server)
+                .await
+                .context("HTTP shutdown timed out")??;
+            deadline
+        }
+    };
     let checkpoint = spawn_blocking(move || content::checkpoint_after_shutdown(&checkpoint_db));
     match tokio::time::timeout_at(deadline, checkpoint).await {
         Ok(Ok(Ok(()))) => (),
