@@ -32,13 +32,17 @@
       <h1>{{ title }}</h1>
       {% if not preview %}<time datetime="{{ article.day }}">{{ article.date_label }}</time>{% endif %}
       {% if blocks %}
+        {% set outline = heading_outline(blocks) %}
+        {% if not preview and outline.links|length >= 4 %}
+        <nav aria-label="Mục lục"><ol>{% for link in outline.links %}<li><a href="#{{ link.id }}">{{ link.title }}</a></li>{% endfor %}</ol></nav>
+        {% endif %}
         {% for block in blocks %}
           {% if block.kind == 'bullet' %}{% if loop.first or blocks[loop.index0 - 1].kind != 'bullet' %}<ul>{% endif %}<li>{{ runs(block) }}</li>{% if loop.last or blocks[loop.index].kind != 'bullet' %}</ul>{% endif %}
           {% elif block.kind == 'ordered' %}{% if loop.first or blocks[loop.index0 - 1].kind != 'ordered' %}<ol>{% endif %}<li>{{ runs(block) }}</li>{% if loop.last or blocks[loop.index].kind != 'ordered' %}</ol>{% endif %}
           {% elif block.kind == 'blockquote' %}<blockquote><p>{{ runs(block) }}</p></blockquote>
           {% elif block.kind == 'divider' %}<hr>
           {% elif block.kind == 'code' %}<pre><code{% if block.language %} class="language-{{ block.language }}"{% endif %}>{% for run in block.runs %}{{ run.text }}{% endfor %}</code></pre>
-          {% elif block.kind == 'heading' %}<h2>{{ runs(block) }}</h2>
+          {% elif block.kind == 'heading' %}{% if block.level == 3 %}<h3 id="{{ outline.ids[loop.index0] }}">{{ runs(block) }}</h3>{% else %}<h2 id="{{ outline.ids[loop.index0] }}">{{ runs(block) }}</h2>{% endif %}
           {% else %}<p>{{ runs(block) }}</p>{% endif %}
         {% endfor %}
       {% else %}<p class="body">{{ body }}</p>{% endif %}

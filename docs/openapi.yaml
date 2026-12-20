@@ -704,6 +704,9 @@ components:
             - ordered
             - divider
             - code
+          level:
+            enum: [2, 3, null]
+            description: A heading with no level uses level 2.
           language:
             type: string
             pattern: '^([A-Za-z0-9][A-Za-z0-9_+-]{0,31})?$'
@@ -717,6 +720,13 @@ components:
         - runs
         additionalProperties: false
         allOf:
+        - if:
+            properties:
+              kind:
+                const: heading
+          else:
+            properties:
+              level: {const: null}
         - if:
             properties:
               kind:
