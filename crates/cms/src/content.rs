@@ -40,6 +40,19 @@ fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     Ok(connection)
 }
 
+pub(crate) fn checkpoint_after_shutdown(path: &Path) -> Result<()> {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::ZERO)?;
+    // Read the journal mode to initialize the pager on this new connection.
+    let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode != "wal" {
+        return Ok(());
+    }
+    let busy: i32 = db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    ensure!(busy == 0, "database is busy; WAL retained");
+    Ok(())
+}
+
 pub fn open_for_write(path: &Path) -> Result<Connection> {
     let mut connection = open(
         path,
