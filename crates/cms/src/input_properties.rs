@@ -1,5 +1,6 @@
 use crate::{
-    content::validate_slug,
+    auth::ClientError,
+    content,
     editorial::{Block, Metadata, decode},
     sitemap::{SitemapEntry, canonical_article_url, render_entries},
 };
@@ -17,18 +18,32 @@ impl Cases {
 fn accepts_slug_words_and_rejects_invalid_boundaries() {
     let mut cases = Cases(23);
     let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = content::open_for_write(&dir.path().join("cms.db")).unwrap();
+    let mut create = |slug: &str| {
+        content::create_draft(
+            &mut db,
+            slug,
+            "Test article",
+            "Article text",
+            Metadata::default(),
+        )
+    };
+    let invalid = |result: anyhow::Error| {
+        assert!(matches!(result.downcast_ref(), Some(ClientError::Invalid)));
+    };
     for count in 1..=40 {
         let slug: String = (0..count)
             .map(|_| char::from(alphabet[cases.pick(alphabet.len())]))
             .collect();
-        assert!(validate_slug(&format!("{slug}-{slug}")).is_ok());
+        create(&format!("{slug}-{slug}")).unwrap();
         for marker in [" ", "/", "\n", "\0", "_", "ạ", "A", "-"] {
-            assert!(validate_slug(&format!("{slug}{marker}-{slug}")).is_err());
+            invalid(create(&format!("{slug}{marker}-{slug}")).unwrap_err());
         }
     }
-    assert!(validate_slug(&"x".repeat(120)).is_ok());
-    assert!(validate_slug(&"x".repeat(121)).is_err());
-    assert!(validate_slug("").is_err());
+    create(&"x".repeat(120)).unwrap();
+    invalid(create(&"x".repeat(121)).unwrap_err());
+    invalid(create("").unwrap_err());
 }
 
 #[test]
