@@ -24,6 +24,7 @@ pub struct Article {
 mod export;
 pub use export::export_json;
 pub(crate) mod database;
+pub(crate) mod locales;
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
