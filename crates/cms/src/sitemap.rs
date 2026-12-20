@@ -78,7 +78,11 @@ pub fn escape_xml(input: &str) -> String {
             '>' => escaped.push_str("&gt;"),
             '"' => escaped.push_str("&quot;"),
             '\'' => escaped.push_str("&apos;"),
-            '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}'
+            '\t'
+            | '\n'
+            | '\r'
+            | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}'
             | '\u{10000}'..='\u{10FFFF}' => escaped.push(ch),
             _ => escaped.push('\u{FFFD}'),
         }

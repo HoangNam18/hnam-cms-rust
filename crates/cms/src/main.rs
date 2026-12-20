@@ -2,12 +2,12 @@ mod admin;
 mod auth;
 mod content;
 mod editorial;
+#[cfg(test)]
+mod input_properties;
 mod revisions;
 mod schedules;
 mod site;
 mod sitemap;
-#[cfg(test)]
-mod input_properties;
 
 use std::{
     env,

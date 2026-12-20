@@ -36,7 +36,9 @@ fn property_structured_blocks_round_trip_only_matching_text() {
     let tokens = ["a", " Việt", "&", "\n", "🙂", " <tag> "];
     let mut cases = Cases(41);
     for count in 1..=100 {
-        let body: String = (0..count).map(|_| tokens[cases.pick(tokens.len())]).collect();
+        let body: String = (0..count)
+            .map(|_| tokens[cases.pick(tokens.len())])
+            .collect();
         let value = serde_json::json!([{ "kind": "paragraph", "runs": [{ "text": &body }] }]);
         let metadata = Metadata {
             blocks: decode(Some(value.to_string())).unwrap(),
@@ -57,8 +59,10 @@ fn property_structured_blocks_round_trip_only_matching_text() {
     };
     assert!(metadata.encode("nul\0").is_err());
     assert!(
-        serde_json::from_slice::<Vec<Block>>(b"[{\"kind\":\"paragraph\",\"runs\":[{\"text\":\"\xff\"}]}]")
-            .is_err()
+        serde_json::from_slice::<Vec<Block>>(
+            b"[{\"kind\":\"paragraph\",\"runs\":[{\"text\":\"\xff\"}]}]"
+        )
+        .is_err()
     );
 }
 
@@ -84,10 +88,17 @@ fn sitemap_escapes_sampled_text_and_quotes_in_one_location() {
             escaped.push_str(entity);
         }
         let path = canonical_article_url("https://example.test", &raw);
-        assert!(path.strip_prefix("https://example.test/articles/").is_some_and(|tail| {
-            tail.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'%')
-        }));
-        let sitemap = render_entries(&[SitemapEntry { loc: raw, lastmod: None }]);
+        assert!(
+            path.strip_prefix("https://example.test/articles/")
+                .is_some_and(|tail| {
+                    tail.bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'%')
+                })
+        );
+        let sitemap = render_entries(&[SitemapEntry {
+            loc: raw,
+            lastmod: None,
+        }]);
         assert_eq!(sitemap.matches("<loc>").count(), 1);
         assert!(sitemap.contains(&format!("<loc>{escaped}</loc>")));
     }
