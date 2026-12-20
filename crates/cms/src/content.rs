@@ -11,6 +11,9 @@ pub use archive::list_published_between;
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+mod search;
+pub use search::search_published;
+
 pub struct ArticleSummary {
     pub slug: String,
     pub title: String,

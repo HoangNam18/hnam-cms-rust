@@ -22,6 +22,8 @@ mod etag;
 
 const PAGE: &str = "page.html";
 
+mod search;
+
 struct Site {
     db: PathBuf,
     templates: Environment<'static>,
@@ -104,9 +106,11 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
+    templates.add_template("search.html", include_str!("search.html"))?;
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
     let app = Router::new()
+        .route("/search", get(search::search))
         .route("/admin", get(shell))
         .route("/admin/", get(shell))
         .route(
