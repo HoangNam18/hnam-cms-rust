@@ -679,6 +679,10 @@ components:
         text: *id003
         bold:
           type: boolean
+        italic:
+          type: boolean
+        code:
+          type: boolean
         href: *id003
       required:
       - text

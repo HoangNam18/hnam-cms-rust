@@ -250,6 +250,33 @@ test('divider round-trips without a text payload', async ({ page }, info) => {
   }
 })
 
+test('inline marks and links survive draft save and publication', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Inline marks', '<literal>')
+    await body(page).press('ControlOrMeta+a')
+    await button(page, 'In đậm').click()
+    await button(page, 'In nghiêng').click()
+    await button(page, 'Mã nội dòng').click()
+    await button(page, 'Liên kết').click()
+    await page.getByLabel('Địa chỉ liên kết').fill('https://example.org/reference')
+    await button(page, 'Áp dụng').click()
+    await save(page)
+    await open(page, 'Inline marks')
+    await check(body(page).locator('code')).toHaveText('<literal>')
+    await button(page, 'Xuất bản').click()
+    const selector = 'article a[href="https://example.org/reference"] strong em code'
+    await check(preview(page).locator(selector)).toHaveText('<literal>')
+    await button(page, 'Xác nhận xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+    await page.goto(url + '/articles/inline-marks')
+    await check(page.locator(selector)).toHaveText('<literal>')
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {

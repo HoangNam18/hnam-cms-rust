@@ -13,7 +13,7 @@ export type History = {
   revisions: Revision[]
 }
 
-type Run = { text: string; bold: boolean; href: string }
+type Run = { text: string; bold: boolean; href: string; italic?: boolean; code?: boolean }
 export type Block = { kind: 'paragraph' | 'heading' | 'bullet' | 'blockquote' | 'ordered' | 'divider'; runs: Run[] }
 
 // The wire format is deliberately flat. Neither raw HTML nor editor attributes are stored.
@@ -23,6 +23,8 @@ export function serialize(doc: JSONContent) {
     const runs = (node.content ?? []).map((part) => ({
       text: part.type === 'hardBreak' ? '\n' : (part.text ?? ''),
       bold: !!part.marks?.some((mark) => mark.type === 'bold'),
+      ...(part.marks?.some((mark) => mark.type === 'italic') ? { italic: true } : {}),
+      ...(part.marks?.some((mark) => mark.type === 'code') ? { code: true } : {}),
       href: part.marks?.find((mark) => mark.type === 'link')?.attrs?.href ?? '',
     }))
     blocks.push({ kind, runs })
@@ -53,6 +55,8 @@ export function documentFor(revision?: Revision): JSONContent {
     for (const run of block.runs) {
       const marks: NonNullable<JSONContent['marks']> = []
       if (run.bold) marks.push({ type: 'bold' })
+      if (run.italic) marks.push({ type: 'italic' })
+      if (run.code) marks.push({ type: 'code' })
       if (run.href) marks.push({ type: 'link', attrs: { href: run.href } })
       run.text.split('\n').forEach((text, i) => {
         if (i) inline.push({ type: 'hardBreak' })

@@ -21,6 +21,10 @@ struct Run {
     bold: bool,
     #[serde(default)]
     href: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    code: bool,
 }
 
 #[derive(Default)]
@@ -179,6 +183,8 @@ mod tests {
                         text: "Đọc".into(),
                         href: href.into(),
                         bold: true,
+                        italic: false,
+                        code: false,
                     }],
                 }]),
             };
