@@ -68,11 +68,10 @@ fn scrape() -> String {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut out = String::from("# TYPE hnam_cms_http_requests_total counter\n");
-    for class in 1..=5 {
+    for (class, count) in stats.status.iter().enumerate().skip(1) {
         let _ = writeln!(
             out,
-            "hnam_cms_http_requests_total{{status_class=\"{class}xx\"}} {}",
-            stats.status[class]
+            "hnam_cms_http_requests_total{{status_class=\"{class}xx\"}} {count}"
         );
     }
     out.push_str("# TYPE hnam_cms_http_request_duration_seconds histogram\n");
