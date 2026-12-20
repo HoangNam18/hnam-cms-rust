@@ -146,7 +146,7 @@ export default function Writer({
       >
         <button
           type="button"
-          title={t('Tiêu đề phụ', 'Heading')}
+          aria-label={t('Tiêu đề phụ', 'Heading')} title={t('Tiêu đề phụ', 'Heading')}
           aria-pressed={toolbar.heading}
           disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote || toolbar.codeBlock}
           onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
@@ -155,7 +155,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Tiêu đề cấp 3', 'Heading level 3')}
+          aria-label={t('Tiêu đề cấp 3', 'Heading level 3')} title={t('Tiêu đề cấp 3', 'Heading level 3')}
           aria-pressed={toolbar.subheading}
           disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote || toolbar.codeBlock}
           onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
@@ -164,7 +164,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('In đậm', 'Bold')}
+          aria-label={t('In đậm', 'Bold')} title={t('In đậm', 'Bold')}
           aria-pressed={toolbar.bold}
           onClick={() => editor.chain().focus().toggleBold().run()}
         >
@@ -172,7 +172,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('In nghiêng', 'Italic')}
+          aria-label={t('In nghiêng', 'Italic')} title={t('In nghiêng', 'Italic')}
           aria-pressed={toolbar.italic}
           onClick={() => editor.chain().focus().toggleItalic().run()}
         >
@@ -180,7 +180,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Mã nội dòng', 'Inline code')}
+          aria-label={t('Mã nội dòng', 'Inline code')} title={t('Mã nội dòng', 'Inline code')}
           aria-pressed={toolbar.code}
           onClick={() => editor.chain().focus().toggleCode().run()}
         >
@@ -188,7 +188,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Danh sách', 'List')}
+          aria-label={t('Danh sách', 'List')} title={t('Danh sách', 'List')}
           aria-pressed={toolbar.bulletList}
           disabled={toolbar.blockquote}
           onClick={() => editor.chain().focus().toggleBulletList().run()}
@@ -197,7 +197,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Danh sách đánh số', 'Numbered list')}
+          aria-label={t('Danh sách đánh số', 'Numbered list')} title={t('Danh sách đánh số', 'Numbered list')}
           aria-pressed={toolbar.orderedList}
           disabled={toolbar.blockquote}
           onClick={() => editor.chain().focus().toggleOrderedList().run()}
@@ -206,7 +206,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Trích dẫn', 'Blockquote')}
+          aria-label={t('Trích dẫn', 'Blockquote')} title={t('Trích dẫn', 'Blockquote')}
           aria-pressed={toolbar.blockquote}
           disabled={toolbar.bulletList || toolbar.orderedList}
           onClick={() => editor.chain().focus().toggleBlockquote().run()}
@@ -215,7 +215,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Đường phân cách', 'Horizontal divider')}
+          aria-label={t('Đường phân cách', 'Horizontal divider')} title={t('Đường phân cách', 'Horizontal divider')}
           disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote}
           onClick={() => editor.chain().focus().setHorizontalRule().run()}
         >
@@ -223,7 +223,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Khối mã', 'Code block')}
+          aria-label={t('Khối mã', 'Code block')} title={t('Khối mã', 'Code block')}
           aria-pressed={toolbar.codeBlock}
           disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote}
           onClick={() => editor.chain().focus().toggleCodeBlock().run()}
@@ -232,7 +232,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Liên kết', 'Link')}
+          aria-label={t('Liên kết', 'Link')} title={t('Liên kết', 'Link')}
           disabled={toolbar.selectionEmpty && !toolbar.link}
           aria-pressed={toolbar.link}
           onClick={showLink}
@@ -242,7 +242,7 @@ export default function Writer({
         <span className="spacer" />
         <button
           type="button"
-          title={t('Hoàn tác', 'Undo')}
+          aria-label={t('Hoàn tác', 'Undo')} title={t('Hoàn tác', 'Undo')}
           disabled={!toolbar.undo}
           onClick={() => editor.chain().focus().undo().run()}
         >
@@ -250,7 +250,7 @@ export default function Writer({
         </button>
         <button
           type="button"
-          title={t('Làm lại', 'Redo')}
+          aria-label={t('Làm lại', 'Redo')} title={t('Làm lại', 'Redo')}
           disabled={!toolbar.redo}
           onClick={() => editor.chain().focus().redo().run()}
         >
@@ -272,7 +272,7 @@ export default function Writer({
         </label>
       )}
       <EditorContent editor={editor} />
-      <dialog ref={modal} className="link-dialog">
+      <dialog ref={modal} className="link-dialog" aria-label={t('Sửa liên kết', 'Edit link')}>
         <form
           onSubmit={(event) => {
             event.preventDefault()

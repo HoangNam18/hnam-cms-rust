@@ -359,6 +359,40 @@ test('heading levels, unique anchors and a public outline round-trip', async ({ 
   }
 })
 
+test('editorial dialogs and conflicts leave keyboard focus usable', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await button(page, 'Viết bài').press('Enter')
+    await check(title(page)).toBeFocused()
+    await title(page).fill('Keyboard focus')
+    await body(page).fill('Draft text')
+    await save(page)
+
+    const opened = button(page, 'Xem trước')
+    await opened.press('Enter')
+    await check(page.getByRole('dialog')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await check(opened).toBeFocused()
+
+    await button(page, 'EN').click()
+    await check(button(page, 'Italic')).toBeVisible()
+    await check(button(page, 'Code block')).toBeVisible()
+    await button(page, 'VI').click()
+    await body(page).fill('A competing change')
+    await page.route(url + '/api/v1/articles/keyboard-focus/draft', (route) =>
+      route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"conflict"}' }),
+    { times: 1 })
+    await button(page, 'Lưu nháp').press('Enter')
+    await check(page.getByRole('alert')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await check(button(page, 'Tải bản mới')).toBeFocused()
+    await check(body(page)).toHaveText('A competing change')
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
