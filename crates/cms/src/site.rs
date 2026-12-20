@@ -32,6 +32,8 @@ struct Site {
     origin: Option<String>,
 }
 
+pub(crate) mod metrics;
+
 #[derive(Serialize)]
 struct Summary {
     published_at_iso: String,
@@ -102,7 +104,12 @@ struct ApiError {
     error: &'static str,
 }
 
-pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
+pub async fn serve(
+    db: PathBuf,
+    addr: &str,
+    origin: Option<&str>,
+    metrics_addr: Option<&str>,
+) -> Result<()> {
     let checkpoint_db = db.clone();
     let mut templates = Environment::new();
     templates.add_filter("article_description", article_description);
@@ -165,6 +172,13 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         .merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
     let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let (app, _metrics) = match metrics_addr {
+        Some(address) => (
+            app.layer(axum::middleware::from_fn(metrics::observe)),
+            Some(metrics::listen(address).await?),
+        ),
+        None => (app, None),
+    };
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -460,7 +474,9 @@ fn render(site: &Site, data: minijinja::Value) -> Response {
     response
 }
 
-fn server_error(error: impl std::fmt::Display) -> Response {
+fn server_error(error: impl Into<anyhow::Error>) -> Response {
+    let error = error.into();
+    metrics::sqlite_error(&error);
     eprintln!("serve page: {error}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
