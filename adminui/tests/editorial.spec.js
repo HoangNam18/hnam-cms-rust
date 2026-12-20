@@ -211,6 +211,45 @@ test('numbered and bulleted lists remain separate after publication', async ({ p
   }
 })
 
+test('divider round-trips without a text payload', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Divider article', 'Above the divider')
+    await body(page).press('End')
+    await button(page, 'Đường phân cách').click()
+    await page.keyboard.insertText('Below the divider')
+    await check(body(page).locator('p + hr + p')).toHaveText('Below the divider')
+    await save(page)
+
+    const api = url + '/api/v1/articles'
+    const saved = await (await page.request.get(api + '/divider-article')).json()
+    const draft = saved.revisions.find((revision) => revision.id === saved.draft_revision_id)
+    expect(draft.blocks.find((block) => block.kind === 'divider')).toEqual({ kind: 'divider', runs: [] })
+    await open(page, 'Divider article')
+    await check(body(page).locator('p + hr + p')).toHaveText('Below the divider')
+    await button(page, 'Xuất bản').click()
+    await check(preview(page).locator('article hr + p')).toHaveText('Below the divider')
+    await button(page, 'Xác nhận xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+    await page.goto(url + '/articles/divider-article')
+    await check(page.locator('article hr + p')).toHaveText('Below the divider')
+
+    for (const invalid of [{ runs: [{ text: 'Unexpected' }] }, { runs: [], extra: 'unexpected' }, {}]) {
+      const response = await page.request.post(api, {
+        headers: { Origin: url },
+        data: {
+          slug: 'invalid-divider', title: 'Invalid divider', body: 'Body\n' + (invalid.runs?.[0]?.text ?? ''),
+          blocks: [{ kind: 'paragraph', runs: [{ text: 'Body' }] }, { kind: 'divider', ...invalid }],
+        },
+      })
+      expect(response.status()).toBe(400)
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {

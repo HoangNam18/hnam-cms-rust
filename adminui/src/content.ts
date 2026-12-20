@@ -14,7 +14,7 @@ export type History = {
 }
 
 type Run = { text: string; bold: boolean; href: string }
-export type Block = { kind: 'paragraph' | 'heading' | 'bullet' | 'blockquote' | 'ordered'; runs: Run[] }
+export type Block = { kind: 'paragraph' | 'heading' | 'bullet' | 'blockquote' | 'ordered' | 'divider'; runs: Run[] }
 
 // The wire format is deliberately flat. Neither raw HTML nor editor attributes are stored.
 export function serialize(doc: JSONContent) {
@@ -33,6 +33,8 @@ export function serialize(doc: JSONContent) {
       for (const item of node.content ?? []) add(kind, item.content![0])
     } else if (node.type === 'blockquote') {
       for (const paragraph of node.content ?? []) add('blockquote', paragraph)
+    } else if (node.type === 'horizontalRule') {
+      blocks.push({ kind: 'divider', runs: [] })
     } else add(node.type === 'heading' ? 'heading' : 'paragraph', node)
   }
   return { blocks, body: blocks.map((b) => b.runs.map((r) => r.text).join('')).join('\n') }
@@ -66,6 +68,8 @@ export function documentFor(revision?: Revision): JSONContent {
     } else if (block.kind === 'blockquote') {
       if (content.at(-1)?.type !== 'blockquote') content.push({ type: 'blockquote', content: [] })
       content.at(-1)!.content!.push({ type: 'paragraph', content: inline })
+    } else if (block.kind === 'divider') {
+      content.push({ type: 'horizontalRule' })
     } else if (block.kind === 'heading') {
       content.push({ type: 'heading', attrs: { level: 2 }, content: inline })
     } else content.push({ type: 'paragraph', content: inline })

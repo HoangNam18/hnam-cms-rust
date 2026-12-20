@@ -44,8 +44,12 @@ impl Metadata {
             ensure!(
                 matches!(
                     block.kind.as_str(),
-                    "paragraph" | "heading" | "bullet" | "blockquote" | "ordered"
+                    "paragraph" | "heading" | "bullet" | "blockquote" | "ordered" | "divider"
                 ),
+                ClientError::Invalid
+            );
+            ensure!(
+                block.kind != "divider" || block.runs.is_empty(),
                 ClientError::Invalid
             );
             if i > 0 {
