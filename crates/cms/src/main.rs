@@ -30,6 +30,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect the SQLite database.
+    Db {
+        #[command(subcommand)]
+        action: DatabaseCommand,
+    },
     /// Process scheduled publication jobs.
     Worker {
         #[arg(long)]
@@ -95,6 +100,15 @@ enum Command {
     User {
         #[command(subcommand)]
         action: UserCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum DatabaseCommand {
+    /// Report schema version, journal mode, and row counts without migrating.
+    Status {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -186,6 +200,16 @@ fn read_body(path: &Path) -> Result<String> {
 fn run(cli: Cli) -> Result<()> {
     let db = std::path::absolute(&cli.db).context("resolve SQLite path")?;
     match cli.command {
+        Command::Db {
+            action: DatabaseCommand::Status { json },
+        } => {
+            let status = content::database::status(&db)?;
+            if json {
+                println!("{}", serde_json::to_string(&status)?);
+            } else {
+                println!("{status}");
+            }
+        }
         Command::Worker { once, status } => {
             if status {
                 println!(
