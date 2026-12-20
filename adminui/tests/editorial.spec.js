@@ -514,6 +514,50 @@ test('a competing SQLite writer leaves WAL recoverable at shutdown', async ({}, 
   }
 })
 
+test('an editor duplicates a selected revision into an unpublished version-one article', async ({ page, browser }, info) => {
+  const { url, stop } = await start(info, ['editor', 'publisher'])
+  const guest = await browser.newContext()
+  try {
+    await login(page, url, 'editor')
+    await compose(page, 'Original article', 'First version')
+    await button(page, 'Tiêu đề phụ').click()
+    await save(page)
+    const api = url + '/api/v1/articles'
+    const source = api + '/original-article'
+    const first = await (await page.request.get(source)).json()
+    await title(page).fill('New title')
+    await body(page).fill('New body')
+    await save(page)
+    const unchanged = await (await page.request.get(source)).json()
+    const original = first.revisions[0]
+    const copy = { slug: 'original-copy', revision: original.id }
+    const options = { headers: { Origin: url }, data: copy }
+    expect((await guest.request.post(source + '/duplicate', options)).status()).toBe(401)
+    expect((await page.request.post(api + '/missing/duplicate', options)).status()).toBe(404)
+    await page.locator('.versions button').last().click()
+    await check(preview(page).locator('h1')).toHaveText('Original article')
+    await page.getByLabel('Đường dẫn bản sao').fill('original-article')
+    await button(page, 'Nhân bản thành nháp').click()
+    await check(page.getByRole('alert')).toContainText('Đường dẫn đã được dùng')
+    await page.getByLabel('Đường dẫn bản sao').fill(copy.slug)
+    await button(page, 'Nhân bản thành nháp').click()
+    await check(page.getByRole('status')).toHaveText('Đã tạo bản nháp mới')
+    await check(body(page).locator('h2')).toHaveText('First version')
+    const duplicated = await (await page.request.get(api + '/' + copy.slug)).json()
+    expect(duplicated.lock_version).toBe(1)
+    expect(duplicated.published_revision_id).toBeNull()
+    expect(duplicated.revisions).toHaveLength(1)
+    expect(duplicated.revisions[0]).toMatchObject({
+      title: original.title, body: original.body, blocks: original.blocks, author: 'editor',
+    })
+    expect((await guest.request.get(url + '/articles/' + copy.slug)).status()).toBe(404)
+    expect(await (await page.request.get(source)).json()).toEqual(unchanged)
+  } finally {
+    await guest.close()
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {

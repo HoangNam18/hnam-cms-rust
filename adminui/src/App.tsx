@@ -53,6 +53,7 @@ export default function App() {
   const [page, setPage] = useState(1)
   const [schedule, setSchedule] = useState<PublicationSchedule | null>(null)
   const [runAt, setRunAt] = useState('')
+  const [copySlug, setCopySlug] = useState('')
   const [slug, setSlug] = useState('')
   const [title, setTitle] = useState('')
   const [editing, setEditing] = useState(false)
@@ -140,6 +141,7 @@ export default function App() {
   function clearPreview() {
     setReviewed(undefined)
     setRunAt('')
+    setCopySlug('')
   }
   function closePreview() {
     preview.current?.close()
@@ -192,6 +194,8 @@ export default function App() {
         )
       }
       if (res.status === 409) {
+        if (path.endsWith('/duplicate'))
+          throw Error(t('Đường dẫn đã được dùng.', 'This slug is already taken.'))
         setConflict(!!history)
         closePreview()
         throw Error(
@@ -361,6 +365,21 @@ export default function App() {
     }
     return data
   }
+  function duplicate() {
+    if (!selected || dirty || !copySlug) return
+    const revision = selected.id
+    const target = copySlug
+    run(async () => {
+      await request(articleURL(slug) + '/duplicate', 'POST', { slug: target, revision })
+      closePreview()
+      const data = await request<History>(articleURL(target))
+      setSlug(target)
+      showDraft(data)
+      await loadSchedule(target)
+      setMessage(t('Đã tạo bản nháp mới', 'Draft copy created'))
+    })
+  }
+
   function restore() {
     if (!selected || !history || selected.id === draft?.id || dirty || conflict) return
     const version = history.lock_version
@@ -793,6 +812,18 @@ export default function App() {
                 {error ? <p role="alert">{error}</p> : null}
                 {html ? (
                   <iframe sandbox="" aria-label={t('Bản xem trước', 'Draft preview')} title={t('Bản xem trước', 'Draft preview')} srcDoc={html} />
+                ) : null}
+                {selected && !dirty ? (
+                  <form className="row" onSubmit={(event) => { event.preventDefault(); duplicate() }}>
+                    <label>
+                      {t('Đường dẫn bản sao', 'Copy slug')}{' '}
+                      <input required maxLength={120} pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                        value={copySlug} onChange={(event) => setCopySlug(event.currentTarget.value)} />
+                    </label>
+                    <button type="submit" className="normal" disabled={busy || !copySlug}>
+                      {t('Nhân bản thành nháp', 'Duplicate as draft')}
+                    </button>
+                  </form>
                 ) : null}
                 {selected && draft && selected.id !== draft.id ? (
                   <div className="restore row">

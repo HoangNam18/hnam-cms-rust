@@ -95,6 +95,7 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         .route("/api/v1/articles/{slug}", get(dispatch))
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
+        .route("/api/v1/articles/{slug}/duplicate", post(dispatch))
         .route(
             "/api/v1/articles/{slug}/schedule",
             get(dispatch).put(dispatch),
@@ -308,6 +309,13 @@ struct Draft {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Duplicate {
+    slug: String,
+    revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Edit {
     title: String,
     body: String,
@@ -406,6 +414,34 @@ async fn dispatch(
         "/api/v1/articles/{slug}" | "/api/v1/articles/{slug}/revisions" => {
             match run(&admin, move |db| revisions::history(db, &slug)).await {
                 Ok(history) => Json(history).into_response(),
+                Err(error) => response_error(error),
+            }
+        }
+        "/api/v1/articles/{slug}/duplicate" => {
+            let input: Duplicate = match decode(request, 8 << 10).await {
+                Ok(input) => input,
+                Err(error) => return error,
+            };
+            if input.revision < 1 {
+                return failure(StatusCode::BAD_REQUEST, "invalid_input");
+            }
+            match run(&admin, move |db| {
+                let revision = editorial::preview(db, &slug, input.revision)?;
+                content::create_draft(
+                    db,
+                    &input.slug,
+                    &revision.title,
+                    &revision.body,
+                    Metadata {
+                        author: Some(user.id),
+                        blocks: revision.blocks,
+                    },
+                )?;
+                Ok(input.slug)
+            })
+            .await
+            {
+                Ok(slug) => (StatusCode::CREATED, Json(json!({ "slug": slug }))).into_response(),
                 Err(error) => response_error(error),
             }
         }
