@@ -30,6 +30,7 @@ struct Site {
 
 #[derive(Serialize)]
 struct Summary {
+    published_at_iso: String,
     slug: String,
     title: String,
     day: String,
@@ -47,6 +48,7 @@ impl TryFrom<ArticleSummary> for Summary {
             slug: article.slug,
             title: article.title,
             day: date.format("%Y-%m-%d").to_string(),
+            published_at_iso: date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             date_label: date.format("%d/%m/%Y").to_string(),
             excerpt: String::new(),
         })
@@ -98,6 +100,7 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
     let mut templates = Environment::new();
     templates.add_filter("article_description", article_description);
     templates.add_template(PAGE, include_str!("page.html"))?;
+    templates.add_function("article_jsonld", article_jsonld);
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
@@ -323,6 +326,22 @@ async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<Stri
         Ok(Err(error)) => api_server_error(error),
         Err(error) => api_server_error(error),
     }
+}
+
+fn article_jsonld(title: &str, day: &str, url: &str) -> minijinja::Value {
+    let encoded = serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "Article",
+        "headline": title,
+        "datePublished": day,
+        "url": url,
+    })
+    .to_string()
+    .replace('<', r"\u003c")
+    .replace('>', r"\u003e")
+    .replace('&', r"\u0026");
+    // HTML delimiters are escaped before embedding this JSON in a script.
+    minijinja::Value::from_safe_string(encoded)
 }
 
 fn api_server_error(error: impl std::fmt::Display) -> Response {

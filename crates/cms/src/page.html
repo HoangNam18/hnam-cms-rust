@@ -62,6 +62,7 @@
     }
     {% endif %}
   </style>
+  {% if canonical_url %}<script type="application/ld+json">{{ article_jsonld(title, article.published_at_iso, canonical_url) }}</script>{% endif %}
 </head>
 <body>
   {% macro runs(block) -%}
