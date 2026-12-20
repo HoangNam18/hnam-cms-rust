@@ -34,6 +34,7 @@ struct Site {
 
 pub(crate) mod metrics;
 pub(crate) mod static_export;
+mod template_override;
 
 #[derive(Serialize)]
 struct Summary {
@@ -110,6 +111,7 @@ pub async fn serve(
     addr: &str,
     origin: Option<&str>,
     metrics_addr: Option<&str>,
+    templates_dir: Option<&std::path::Path>,
 ) -> Result<()> {
     let checkpoint_db = db.clone();
     let mut templates = Environment::new();
@@ -123,6 +125,7 @@ pub async fn serve(
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
     templates.add_function("heading_outline", headings::outline);
+    template_override::load(&mut templates, templates_dir)?;
     let app = Router::new()
         .route("/search", get(search::search))
         .route("/admin", get(shell))

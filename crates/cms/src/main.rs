@@ -68,6 +68,8 @@ enum Command {
         origin: Option<String>,
         #[arg(long)]
         metrics_addr: Option<String>,
+        #[arg(long)]
+        templates_dir: Option<PathBuf>,
     },
     /// Save a new unpublished article from a UTF-8 text file.
     Draft {
@@ -201,6 +203,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "keep"
                     | "out"
                     | "metrics-addr"
+                    | "templates-dir"
             )
         ) {
             *expect_value = name == flag;
@@ -260,6 +263,7 @@ fn run(cli: Cli) -> Result<()> {
             addr,
             origin,
             metrics_addr,
+            templates_dir,
         } => {
             drop(content::open_for_write(&db)?);
             tokio::runtime::Runtime::new()?.block_on(site::serve(
@@ -267,6 +271,7 @@ fn run(cli: Cli) -> Result<()> {
                 &addr,
                 origin.as_deref(),
                 metrics_addr.as_deref(),
+                templates_dir.as_deref(),
             ))?;
         }
         Command::Draft { slug, title, file } => {

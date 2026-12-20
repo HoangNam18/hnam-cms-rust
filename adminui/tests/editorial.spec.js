@@ -3,7 +3,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
-import { mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 
 test.setTimeout(360000)
@@ -588,6 +588,47 @@ test('operator can list and revoke all sessions without disclosing tokens', asyn
     await Promise.all(contexts.map(context => context.close()))
     await stop()
   }
+})
+
+test('public page template override falls back and checks the configured file', async ({ request }, info) => {
+  mkdirSync(info.outputDir, { recursive: true })
+  const directory = info.outputPath('templates')
+  mkdirSync(directory)
+  const page = resolve(directory, 'page.html')
+  const options = ['--templates-dir', directory]
+  const fallback = await start(info, [], options)
+  try {
+    const response = await request.get(fallback.url)
+    expect(response.status()).toBe(200)
+    expect(await response.text()).toContain('<html')
+  } finally {
+    await fallback.stop()
+  }
+
+  writeFileSync(page, '<!doctype html><title>Local layout</title><p>Public template fixture</p>')
+  const custom = await start(info, [], options)
+  try {
+    expect(await (await request.get(custom.url)).text()).toContain('Public template fixture')
+    expect(await (await request.get(custom.url + '/admin/')).text()).not.toContain('Public template fixture')
+  } finally {
+    await custom.stop()
+  }
+
+  const invalidStart = () => spawnSync(resolve(process.env.CMS_BIN),
+    ['--db', info.outputPath('test.db'), 'serve', '--addr', '127.0.0.1:0', ...options],
+    { encoding: 'utf8', timeout: 3000 })
+  writeFileSync(page, '{{')
+  const malformed = invalidStart()
+  expect(malformed.status).toBe(1)
+  expect(malformed.stderr).toContain('parse public template page.html')
+
+  rmSync(page)
+  const outside = info.outputPath('outside.html')
+  writeFileSync(outside, 'Outside fixture')
+  symlinkSync(outside, page)
+  const linked = invalidStart()
+  expect(linked.status).toBe(1)
+  expect(linked.stderr).toContain('public template page.html must be a regular file')
 })
 
 test('public routes preserve GET metadata on HEAD and reject unsupported methods without writing', async ({ request }, info) => {
