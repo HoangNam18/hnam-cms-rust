@@ -697,6 +697,7 @@ components:
             - heading
             - bullet
             - blockquote
+            - ordered
           runs:
             type: array
             items:

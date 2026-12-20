@@ -176,6 +176,41 @@ test('blockquote survives editing, preview and publication', async ({ page }, in
   }
 })
 
+test('numbered and bulleted lists remain separate after publication', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'List article', 'First item')
+    const editor = body(page)
+    await editor.press('End')
+    await button(page, 'Danh sách đánh số').click()
+    await editor.press('Enter')
+    await page.keyboard.insertText('Second item')
+    await editor.press('Enter')
+    await editor.press('Enter')
+    await page.keyboard.insertText('Bullet item')
+    await button(page, 'Danh sách').click()
+    await check(editor.locator('ol > li')).toHaveText(['First item', 'Second item'])
+    await check(editor.locator('ul > li')).toHaveText(['Bullet item'])
+    await save(page)
+
+    await open(page, 'List article')
+    await check(editor.locator('ol > li')).toHaveText(['First item', 'Second item'])
+    await check(editor.locator('ul > li')).toHaveText(['Bullet item'])
+    await button(page, 'Xuất bản').click()
+    await check(preview(page).locator('article ol > li')).toHaveText(['First item', 'Second item'])
+    await check(preview(page).locator('article ol + ul > li')).toHaveText(['Bullet item'])
+    await button(page, 'Xác nhận xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+    await page.goto(url + '/articles/list-article')
+    await check(page.locator('article > ol')).toHaveCount(1)
+    await check(page.locator('article ol > li')).toHaveText(['First item', 'Second item'])
+    await check(page.locator('article ol + ul > li')).toHaveText(['Bullet item'])
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
