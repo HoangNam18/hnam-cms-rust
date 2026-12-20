@@ -26,6 +26,9 @@ pub struct Article {
     pub blocks: Option<String>,
 }
 
+mod export;
+pub use export::export_json;
+
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
     let path = std::path::absolute(path).context("resolve SQLite path")?;
