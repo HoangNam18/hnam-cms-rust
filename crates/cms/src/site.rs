@@ -18,6 +18,8 @@ use crate::{
     editorial,
 };
 
+mod etag;
+
 const PAGE: &str = "page.html";
 
 struct Site {
@@ -142,7 +144,9 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
             templates,
             origin: canonical_origin,
         }));
-    let app = app.merge(crate::admin::routes(db, address, origin)?);
+    let app = app
+        .layer(axum::middleware::from_fn(etag::conditional_pages))
+        .merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
     axum::serve(
         listener,
@@ -305,8 +309,9 @@ fn render(site: &Site, data: minijinja::Value) -> Response {
     {
         Ok(html) => (
             [
-                (header::CACHE_CONTROL, "no-cache"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "no-cache".to_owned()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                (header::ETAG, etag::html_etag(&html)),
             ],
             Html(html),
         )
