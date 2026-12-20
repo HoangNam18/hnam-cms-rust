@@ -200,10 +200,16 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
         ) {
-            (Ok(summary), Ok(blocks)) => render(
-                &site,
-                context! {title => &summary.title, article => &summary, body => article.body, blocks},
-            ),
+            (Ok(summary), Ok(blocks)) => {
+                let canonical_url = site
+                    .origin
+                    .as_deref()
+                    .map(|origin| crate::sitemap::canonical_article_url(origin, &summary.slug));
+                render(
+                    &site,
+                    context! {title => &summary.title, article => &summary, body => article.body, blocks, canonical_url},
+                )
+            }
             (Err(error), _) | (_, Err(error)) => server_error(error),
         },
         Ok(Ok(None)) => (

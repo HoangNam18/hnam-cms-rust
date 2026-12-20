@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}
   <title>{{ title }}</title>
   <style>
     :root { color-scheme: light; font: 17px/1.65 system-ui, sans-serif; color: #172c29; background: #f8f7f2; }
