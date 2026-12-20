@@ -1,3 +1,5 @@
+mod atom;
+
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -148,6 +150,7 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         .route("/robots.txt", get(robots))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
+        .route("/feed.atom", get(atom::atom))
         .with_state(Arc::new(Site {
             db: db.clone(),
             templates,
