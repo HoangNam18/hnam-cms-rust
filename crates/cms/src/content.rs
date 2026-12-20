@@ -187,3 +187,30 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
         )
         .optional()?)
 }
+
+/// Read only the first part of each published body for the public index.
+pub fn list_published_index(path: &Path) -> Result<Vec<(ArticleSummary, String)>> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = connection.prepare(
+        "SELECT a.slug, r.title, a.published_at, substr(r.body, 1, 512)
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug",
+    )?;
+    Ok(query
+        .query_map([], |row| {
+            let body: String = row.get(3)?;
+            Ok((summary(row)?, excerpt(&body)))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn excerpt(body: &str) -> String {
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(159).collect();
+    if chars.nth(1).is_some() {
+        format!("{}…", prefix.trim_end())
+    } else {
+        text
+    }
+}
