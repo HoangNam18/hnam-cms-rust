@@ -590,6 +590,58 @@ test('operator can list and revoke all sessions without disclosing tokens', asyn
   }
 })
 
+test('featured articles are ordered first without revealing drafts or changing publication times', async ({ browser, page }, info) => {
+  const { url, db, stop } = await start(info, ['publisher', 'editor'])
+  const other = await browser.newPage()
+  try {
+    const cli = (...args) => execFileSync(resolve(process.env.CMS_BIN), ['--db', db, ...args], { timeout: 30000 })
+    const text = info.outputPath('featured.txt')
+    writeFileSync(text, 'Article for the homepage')
+    for (const [slug, title] of [['old-feature', 'Older feature'], ['latest-feature', 'Latest feature'], ['private-feature', 'Private feature']]) {
+      cli('draft', '--slug', slug, '--title', title, '--file', text)
+    }
+    cli('publish', '--slug', 'old-feature')
+    cli('publish', '--slug', 'latest-feature')
+    const connection = new DatabaseSync(db)
+    try {
+      connection.exec("UPDATE articles SET published_at = 1200 WHERE slug = 'latest-feature'; UPDATE articles SET published_at = 1000 WHERE slug = 'old-feature'")
+      const ordered = async () => {
+        const res = await page.request.get(url)
+        return (await res.text()).match(/href="\/articles\/(?:old-feature|latest-feature|private-feature)"/g)
+      }
+      const newest = 'href="/articles/latest-feature"'
+      const older = 'href="/articles/old-feature"'
+      expect(await ordered()).toEqual([newest, older])
+
+      await login(other, url, 'editor')
+      const denied = await other.request.put(url + '/api/v1/articles/old-feature/featured', {
+        headers: { Origin: url }, data: { featured: true },
+      })
+      expect(denied.status()).toBe(403)
+      await login(page, url, 'publisher')
+      await open(page, 'Older feature')
+      await button(page, 'Ghim trên trang chủ').click()
+      await expect(button(page, 'Bỏ ghim trên trang chủ')).toBeVisible()
+      expect(await ordered()).toEqual([older, newest])
+      expect(connection.prepare("SELECT published_at FROM articles WHERE slug = 'old-feature'").get().published_at).toBe(1000)
+
+      const privateFeature = await page.request.put(url + '/api/v1/articles/private-feature/featured', {
+        headers: { Origin: url }, data: { featured: true },
+      })
+      expect(privateFeature.status()).toBe(204)
+      expect(await ordered()).toEqual([older, newest])
+      await button(page, 'Bỏ ghim trên trang chủ').click()
+      await expect(button(page, 'Ghim trên trang chủ')).toBeVisible()
+      expect(await ordered()).toEqual([newest, older])
+    } finally {
+      connection.close()
+    }
+  } finally {
+    await other.close()
+    await stop()
+  }
+})
+
 test('public page template override falls back and checks the configured file', async ({ request }, info) => {
   mkdirSync(info.outputDir, { recursive: true })
   const directory = info.outputPath('templates')

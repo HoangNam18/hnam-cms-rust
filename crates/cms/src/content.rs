@@ -33,6 +33,7 @@ pub struct Article {
 mod export;
 pub use export::export_json;
 pub(crate) mod database;
+pub(crate) mod features;
 pub(crate) mod import;
 pub(crate) mod locales;
 
@@ -67,8 +68,12 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
-    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current == SCHEMA_VERSION {
+    let (current, ready): (i64, bool) = connection.query_row(
+        "SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'article_features')
+         FROM pragma_user_version",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if current == SCHEMA_VERSION && ready {
         return Ok(connection);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -97,6 +102,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     if version < 6 {
         transaction.execute_batch(include_str!("schedules.sql"))?;
     }
+    transaction.execute_batch(include_str!("editorial_features.sql"))?;
     transaction.commit()?;
     Ok(connection)
 }
@@ -231,7 +237,9 @@ pub fn list_published_index(
     let mut query = connection.prepare(
         "SELECT a.slug, r.title, a.published_at, substr(r.body, 1, 512)
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
-         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug LIMIT ?1 OFFSET ?2",
+         LEFT JOIN article_features f ON f.article_id = a.id
+         WHERE a.published_revision_id IS NOT NULL
+         ORDER BY (f.article_id IS NOT NULL) DESC, a.published_at DESC, a.slug LIMIT ?1 OFFSET ?2",
     )?;
     Ok(query
         .query_map([limit, offset], |row| {

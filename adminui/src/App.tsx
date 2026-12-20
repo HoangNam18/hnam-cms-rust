@@ -408,6 +408,15 @@ export default function App() {
     const html = await request<string>(articleURL(key) + '/preview/' + target.id)
     setReviewed({ revision: target, html })
   }
+  function toggleFeatured() {
+    if (!history || !canPublish) return
+    const featured = !history.featured
+    run(async () => {
+      await request(articleURL(slug) + '/featured', 'PUT', { featured })
+      setHistory({ ...history, featured })
+    })
+  }
+
   function unpublish() {
     if (!canPublish || !live || !history || dirty || conflict) return
     const revision = live.id
@@ -683,6 +692,11 @@ export default function App() {
                           'The public version stays unchanged until publication.',
                         )}
                       </small>
+                    ) : null}
+                    {canPublish && history ? (
+                      <button type="button" className="normal" disabled={busy} onClick={toggleFeatured}>
+                        {history.featured ? t('Bỏ ghim trên trang chủ', 'Unpin from homepage') : t('Ghim trên trang chủ', 'Pin to homepage')}
+                      </button>
                     ) : null}
                     {canPublish && live ? (
                       <button

@@ -22,6 +22,8 @@ struct Revision {
 
 #[derive(Serialize)]
 pub struct History {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    featured: bool,
     lock_version: i64,
     draft_revision_id: i64,
     published_revision_id: Option<i64>,
@@ -79,12 +81,14 @@ pub fn save_draft(
 
 pub fn history(connection: &Connection, slug: &str) -> Result<History> {
     let mut statement = connection.prepare(
-        "SELECT a.lock_version, a.draft_revision_id, a.published_revision_id, r.id, r.title, r.body, r.created_at,u.username,r.blocks
+        "SELECT a.lock_version, a.draft_revision_id, a.published_revision_id, r.id, r.title, r.body, r.created_at,u.username,r.blocks,
+                EXISTS(SELECT 1 FROM article_features f WHERE f.article_id = a.id)
          FROM articles a JOIN article_revisions r ON r.article_id = a.id LEFT JOIN users u ON u.id=r.author_id WHERE a.slug = ?1 ORDER BY r.id DESC",
     )?;
     let mut rows = statement.query([slug])?;
     let first = rows.next()?.ok_or(ClientError::NotFound)?;
     let mut history = History {
+        featured: first.get(9)?,
         lock_version: first.get(0)?,
         draft_revision_id: first.get(1)?,
         published_revision_id: first.get(2)?,

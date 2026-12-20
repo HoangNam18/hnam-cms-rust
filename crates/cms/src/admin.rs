@@ -105,6 +105,7 @@ pub fn routes(
         .route("/api/v1/articles/{slug}", get(dispatch))
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
+        .route("/api/v1/articles/{slug}/featured", put(dispatch))
         .route("/api/v1/articles/{slug}/duplicate", post(dispatch))
         .route(
             "/api/v1/articles/{slug}/schedule",
@@ -377,6 +378,25 @@ async fn dispatch(
     }
     let slug = params.remove("slug").unwrap_or_default();
     match matched.as_str() {
+        "/api/v1/articles/{slug}/featured" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                featured: bool,
+            }
+            let input: Input = match decode(request, 1024).await {
+                Ok(input) => input,
+                Err(error) => return error,
+            };
+            match run(&admin, move |db| {
+                content::features::set_featured(db, &slug, &token, input.featured)
+            })
+            .await
+            {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(error) => response_error(error),
+            }
+        }
         "/api/v1/articles" if request.method() != Method::POST => {
             let Ok(Query(filter)) = Query::<editorial::Filter>::try_from_uri(request.uri()) else {
                 return failure(StatusCode::BAD_REQUEST, "invalid_input");
