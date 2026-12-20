@@ -42,7 +42,10 @@ impl Metadata {
         let mut plain = String::new();
         for (i, block) in blocks.iter().enumerate() {
             ensure!(
-                matches!(block.kind.as_str(), "paragraph" | "heading" | "bullet" | "blockquote"),
+                matches!(
+                    block.kind.as_str(),
+                    "paragraph" | "heading" | "bullet" | "blockquote"
+                ),
                 ClientError::Invalid
             );
             if i > 0 {
