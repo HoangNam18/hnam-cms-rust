@@ -44,7 +44,7 @@ impl Metadata {
             ensure!(
                 matches!(
                     block.kind.as_str(),
-                    "paragraph" | "heading" | "bullet" | "blockquote"
+                    "paragraph" | "heading" | "bullet" | "blockquote" | "ordered"
                 ),
                 ClientError::Invalid
             );
