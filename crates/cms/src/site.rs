@@ -319,13 +319,16 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             editorial::decode(article.blocks),
         ) {
             (Ok(summary), Ok(blocks)) => {
+                let description = article
+                    .meta_description
+                    .unwrap_or_else(|| article_description(&article.body));
                 let canonical_url = site
                     .origin
                     .as_deref()
                     .map(|origin| crate::sitemap::canonical_article_url(origin, &summary.slug));
                 render(
                     &site,
-                    context! {title => &summary.title, article => &summary, body => article.body, blocks, canonical_url},
+                    context! {title => &summary.title, article => &summary, body => article.body, blocks, canonical_url, description},
                 )
             }
             (Err(error), _) | (_, Err(error)) => server_error(error),

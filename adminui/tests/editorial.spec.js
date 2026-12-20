@@ -590,6 +590,46 @@ test('operator can list and revoke all sessions without disclosing tokens', asyn
   }
 })
 
+test('SEO descriptions only reach public HTML after publishing the matching revision', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'SEO field', 'Fallback article text.')
+    await save(page)
+    await publish(page, 'SEO field')
+    const publicPage = await page.context().newPage()
+    const publicURL = url + '/articles/seo-field'
+    const meta = publicPage.locator('meta[name="description"]')
+    try {
+      await publicPage.goto(publicURL)
+      await expect(meta).toHaveAttribute('content', 'Fallback article text.')
+      const description = 'Editor’s description "quoted" & <tag>'
+      await page.getByLabel('Mô tả SEO').fill(description)
+      await save(page)
+      await publicPage.reload()
+      await expect(meta).toHaveAttribute('content', 'Fallback article text.')
+
+      const article = url + '/api/v1/articles/seo-field'
+      const history = await (await page.request.get(article)).json()
+      expect(history.revisions[0].meta_description).toBe(description)
+      const invalid = await page.request.put(article + '/draft', {
+        headers: { Origin: url },
+        data: { title: 'SEO field', body: 'Fallback article text.', version: history.lock_version, meta_description: 'ậ'.repeat(161) },
+      })
+      expect(invalid.status()).toBe(400)
+      expect(await (await page.request.get(article)).json()).toEqual(history)
+      await publish(page, 'SEO field')
+      await publicPage.reload()
+      await expect(meta).toHaveAttribute('content', description)
+      await expect(publicPage.locator('head tag')).toHaveCount(0)
+    } finally {
+      await publicPage.close()
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('featured articles are ordered first without revealing drafts or changing publication times', async ({ browser, page }, info) => {
   const { url, db, stop } = await start(info, ['publisher', 'editor'])
   const other = await browser.newPage()

@@ -317,6 +317,7 @@ struct Draft {
     title: String,
     body: String,
     blocks: Option<Vec<editorial::Block>>,
+    meta_description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -332,6 +333,7 @@ struct Edit {
     title: String,
     body: String,
     blocks: Option<Vec<editorial::Block>>,
+    meta_description: Option<String>,
     version: i64,
 }
 
@@ -433,6 +435,7 @@ async fn dispatch(
                     Metadata {
                         author: Some(user.id),
                         blocks: input.blocks,
+                        meta_description: input.meta_description,
                     },
                 )?;
                 Ok(input.slug)
@@ -467,6 +470,7 @@ async fn dispatch(
                     Metadata {
                         author: Some(user.id),
                         blocks: revision.blocks,
+                        meta_description: revision.meta_description,
                     },
                 )?;
                 Ok(input.slug)
@@ -495,6 +499,7 @@ async fn dispatch(
                     Metadata {
                         author: Some(user.id),
                         blocks: input.blocks,
+                        meta_description: input.meta_description,
                     },
                 )
             })

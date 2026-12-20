@@ -5,7 +5,7 @@ export type State = 'draft' | 'modified' | 'published'
 export type Stamp = { author: string | null; created_at: number | null }
 export type Item = Stamp & { title: string; slug: string; state: State; revision: number }
 export type Listing = { items: Item[]; total: number }
-export type Revision = Stamp & { id: number; title: string; body: string; blocks: Block[] | null }
+export type Revision = Stamp & { id: number; title: string; body: string; blocks: Block[] | null; meta_description?: string }
 export type History = {
   featured?: boolean
   lock_version: number

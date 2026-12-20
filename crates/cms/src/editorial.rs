@@ -48,6 +48,7 @@ struct Run {
 pub struct Metadata {
     pub author: Option<i64>,
     pub blocks: Option<Vec<Block>>,
+    pub(crate) meta_description: Option<String>,
 }
 
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
@@ -204,15 +205,16 @@ pub struct Preview {
     pub title: String,
     pub body: String,
     pub blocks: Option<Vec<Block>>,
+    pub(crate) meta_description: Option<String>,
 }
 
 pub fn preview(db: &Connection, slug: &str, id: i64) -> Result<Preview> {
-    let (title, body, raw) = db
+    let (title, body, raw, meta_description) = db
         .query_row(
-            "SELECT r.title, r.body, r.blocks FROM article_revisions r
-          JOIN articles a ON a.id=r.article_id WHERE a.slug=?1 AND r.id=?2",
+            "SELECT r.title, r.body, r.blocks, d.description FROM article_revisions r
+          JOIN articles a ON a.id=r.article_id LEFT JOIN revision_descriptions d ON d.revision_id=r.id WHERE a.slug=?1 AND r.id=?2",
             params![slug, id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?
         .ok_or(ClientError::NotFound)?;
@@ -220,6 +222,7 @@ pub fn preview(db: &Connection, slug: &str, id: i64) -> Result<Preview> {
         title,
         body,
         blocks: decode(raw)?,
+        meta_description,
     })
 }
 
@@ -239,6 +242,7 @@ mod tests {
         ] {
             let metadata = Metadata {
                 author: None,
+                meta_description: None,
                 blocks: Some(vec![Block {
                     kind: "paragraph".into(),
                     language: String::new(),

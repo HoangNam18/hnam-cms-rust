@@ -12,6 +12,8 @@ use crate::{
 
 #[derive(Serialize)]
 struct Revision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta_description: Option<String>,
     author: Option<String>,
     blocks: Option<Vec<Block>>,
     id: i64,
@@ -44,13 +46,36 @@ pub fn append_revision(
     edit: bool,
     meta: &Metadata,
 ) -> Result<()> {
+    let description = meta.meta_description.as_deref().map(str::trim);
+    ensure!(
+        description
+            .is_none_or(|text| !text.contains('\0') && text.chars().take(161).count() <= 160),
+        ClientError::Invalid
+    );
     transaction.execute(
         "INSERT INTO article_revisions (article_id, title, body, created_at, author_id, blocks) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![article, title, body, now()?, meta.author, meta.encode(body)?],
     )?;
+    let revision = transaction.last_insert_rowid();
+    match description {
+        Some(text) if !text.is_empty() => {
+            transaction.execute(
+                "INSERT INTO revision_descriptions (revision_id, description) VALUES (?1, ?2)",
+                params![revision, text],
+            )?;
+        }
+        None if edit => {
+            transaction.execute(
+                "INSERT INTO revision_descriptions (revision_id, description) SELECT ?1, d.description
+                 FROM articles a JOIN revision_descriptions d ON d.revision_id = a.draft_revision_id WHERE a.id = ?2",
+                params![revision, article],
+            )?;
+        }
+        _ => (),
+    }
     transaction.execute(
         "UPDATE articles SET draft_revision_id = ?1, lock_version = lock_version + ?2 WHERE id = ?3",
-        params![transaction.last_insert_rowid(), edit, article],
+        params![revision, edit, article],
     )?;
     Ok(())
 }
@@ -82,8 +107,9 @@ pub fn save_draft(
 pub fn history(connection: &Connection, slug: &str) -> Result<History> {
     let mut statement = connection.prepare(
         "SELECT a.lock_version, a.draft_revision_id, a.published_revision_id, r.id, r.title, r.body, r.created_at,u.username,r.blocks,
-                EXISTS(SELECT 1 FROM article_features f WHERE f.article_id = a.id)
-         FROM articles a JOIN article_revisions r ON r.article_id = a.id LEFT JOIN users u ON u.id=r.author_id WHERE a.slug = ?1 ORDER BY r.id DESC",
+                EXISTS(SELECT 1 FROM article_features f WHERE f.article_id = a.id), d.description
+         FROM articles a JOIN article_revisions r ON r.article_id = a.id LEFT JOIN users u ON u.id=r.author_id
+         LEFT JOIN revision_descriptions d ON d.revision_id=r.id WHERE a.slug = ?1 ORDER BY r.id DESC",
     )?;
     let mut rows = statement.query([slug])?;
     let first = rows.next()?.ok_or(ClientError::NotFound)?;
@@ -103,6 +129,7 @@ pub fn history(connection: &Connection, slug: &str) -> Result<History> {
             created_at: revision.get(6)?,
             author: revision.get(7)?,
             blocks: editorial::decode(revision.get(8)?)?,
+            meta_description: revision.get(10)?,
         });
         row = rows.next()?;
     }

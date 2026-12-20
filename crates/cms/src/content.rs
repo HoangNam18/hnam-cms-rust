@@ -28,6 +28,7 @@ pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
     pub blocks: Option<String>,
+    pub meta_description: Option<String>,
 }
 
 mod export;
@@ -69,7 +70,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
     let (current, ready): (i64, bool) = connection.query_row(
-        "SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'article_features')
+        "SELECT user_version, (SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('article_features', 'revision_descriptions')) = 2
          FROM pragma_user_version",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -212,8 +213,9 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(connection
         .query_row(
-            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks
+            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks, d.description
              FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+             LEFT JOIN revision_descriptions d ON d.revision_id = r.id
              WHERE a.slug = ?1",
             [slug],
             |row| {
@@ -221,6 +223,7 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
                     summary: summary(row)?,
                     body: row.get(3)?,
                     blocks: row.get(4)?,
+                    meta_description: row.get(5)?,
                 })
             },
         )
