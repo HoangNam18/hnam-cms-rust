@@ -13,6 +13,21 @@ pub struct Block {
     runs: Vec<Run>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<u8>,
+}
+
+impl Block {
+    pub(crate) fn heading_title(&self) -> Option<String> {
+        (self.kind == "heading").then(|| {
+            self.runs
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,6 +85,12 @@ impl Metadata {
                 block.kind != "divider" || block.runs.is_empty(),
                 ClientError::Invalid
             );
+            if let Some(level) = block.level {
+                ensure!(
+                    block.kind == "heading" && matches!(level, 2 | 3),
+                    ClientError::Invalid
+                );
+            }
             if block.kind == "code" {
                 ensure!(
                     block.runs.len() <= 1
@@ -208,6 +229,7 @@ mod tests {
                 blocks: Some(vec![Block {
                     kind: "paragraph".into(),
                     language: String::new(),
+                    level: None,
                     runs: vec![Run {
                         text: "Đọc".into(),
                         href: href.into(),

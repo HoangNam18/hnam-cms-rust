@@ -14,7 +14,7 @@ import HardBreak from '@tiptap/extension-hard-break'
 import HorizontalRule from '@tiptap/extension-horizontal-rule'
 import { BulletList, ListItem, OrderedList } from '@tiptap/extension-list'
 import { UndoRedo, Placeholder } from '@tiptap/extensions'
-import { Heading2, Bold as BoldIcon, Italic as ItalicIcon, Code as CodeIcon, SquareCode, List, ListOrdered, Quote, Minus, Link2, Undo2, Redo2 } from 'lucide-react'
+import { Heading2, Heading3, Bold as BoldIcon, Italic as ItalicIcon, Code as CodeIcon, SquareCode, List, ListOrdered, Quote, Minus, Link2, Undo2, Redo2 } from 'lucide-react'
 import { documentFor, serialize, type Revision } from './content'
 import { useLanguage } from './i18n'
 
@@ -42,7 +42,7 @@ export default function Writer({
       Document,
       Paragraph,
       Text,
-      Heading.configure({ levels: [2] }),
+      Heading.configure({ levels: [2, 3] }),
       Bold,
       Italic,
       Code.extend({ excludes: '' }),
@@ -80,7 +80,8 @@ export default function Writer({
     editor,
     selector: ({ editor }) =>
       editor && {
-        heading: editor.isActive('heading'),
+        heading: editor.isActive('heading', { level: 2 }),
+        subheading: editor.isActive('heading', { level: 3 }),
         bold: editor.isActive('bold'),
         italic: editor.isActive('italic'),
         code: editor.isActive('code'),
@@ -147,10 +148,19 @@ export default function Writer({
           type="button"
           title={t('Tiêu đề phụ', 'Heading')}
           aria-pressed={toolbar.heading}
-          disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote}
+          disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote || toolbar.codeBlock}
           onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
         >
           <Heading2 />
+        </button>
+        <button
+          type="button"
+          title={t('Tiêu đề cấp 3', 'Heading level 3')}
+          aria-pressed={toolbar.subheading}
+          disabled={toolbar.bulletList || toolbar.orderedList || toolbar.blockquote || toolbar.codeBlock}
+          onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
+        >
+          <Heading3 />
         </button>
         <button
           type="button"

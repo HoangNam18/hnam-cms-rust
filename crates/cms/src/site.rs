@@ -95,6 +95,8 @@ impl From<content::Article> for ApiArticle {
     }
 }
 
+mod headings;
+
 #[derive(Serialize)]
 struct ApiError {
     error: &'static str,
@@ -111,6 +113,7 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
     templates.add_template("search.html", include_str!("search.html"))?;
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
+    templates.add_function("heading_outline", headings::outline);
     let app = Router::new()
         .route("/search", get(search::search))
         .route("/admin", get(shell))
@@ -445,6 +448,7 @@ async fn shell() -> Response {
 
 pub fn preview(article: editorial::Preview) -> Response {
     let mut templates = Environment::new();
+    templates.add_function("heading_outline", headings::outline);
     let data = context! {title=>article.title,body=>article.body,blocks=>article.blocks,article=>true,preview=>true};
     match templates.add_template(PAGE,include_str!("page.html"))
       .and_then(|()| templates.get_template(PAGE)?.render(data)) {

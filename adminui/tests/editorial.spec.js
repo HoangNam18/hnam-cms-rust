@@ -314,6 +314,51 @@ test('fenced code preserves literal text and a validated language', async ({ pag
   }
 })
 
+test('heading levels, unique anchors and a public outline round-trip', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Article outline', 'Section')
+    await button(page, 'Tiêu đề phụ').click()
+    await body(page).press('End')
+    await body(page).press('Enter')
+    await page.keyboard.insertText('Section')
+    await button(page, 'Tiêu đề cấp 3').click()
+    await body(page).press('End')
+    await body(page).press('Enter')
+    await page.keyboard.insertText('Section-2')
+    await button(page, 'Tiêu đề phụ').click()
+    await body(page).press('End')
+    await body(page).press('Enter')
+    await page.keyboard.insertText('Section')
+    await button(page, 'Tiêu đề phụ').click()
+    await save(page)
+    await open(page, 'Article outline')
+    await check(body(page).locator('h3')).toHaveText('Section')
+    await button(page, 'Xuất bản').click()
+    await check(preview(page).locator('h3#section-2')).toHaveText('Section')
+    await check(preview(page).getByRole('navigation', { name: 'Mục lục' })).toHaveCount(0)
+    await button(page, 'Xác nhận xuất bản').click()
+    await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+    await page.goto(url + '/articles/article-outline')
+    const headings = page.locator('article h2, article h3')
+    expect(await headings.evaluateAll((nodes) => nodes.map((node) => node.id))).toEqual([
+      'section', 'section-2', 'section-2-2', 'section-3',
+    ])
+    const links = page.getByRole('navigation', { name: 'Mục lục' }).getByRole('link')
+    expect(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href'))))
+      .toEqual(['#section', '#section-2', '#section-2-2', '#section-3'])
+    const result = await page.request.post(url + '/api/v1/articles', {
+      headers: { Origin: url },
+      data: { slug: 'bad-heading', title: 'Invalid heading', body: 'Heading',
+        blocks: [{ kind: 'heading', level: 4, runs: [{ text: 'Heading' }] }] },
+    })
+    expect(result.status()).toBe(400)
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
