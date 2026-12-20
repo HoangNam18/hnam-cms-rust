@@ -119,6 +119,11 @@ enum DatabaseCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Make and verify a SQLite snapshot while the CMS is running.
+    Backup {
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -220,6 +225,9 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{status}");
             }
         }
+        Command::Db {
+            action: DatabaseCommand::Backup { out },
+        } => content::database::backup(&db, &out)?,
         Command::Worker { once, status } => {
             if status {
                 println!(

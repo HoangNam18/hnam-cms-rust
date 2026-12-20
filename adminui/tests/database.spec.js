@@ -44,3 +44,51 @@ test('database status inspects an old schema without migrating or creating files
     db.close()
   }
 })
+
+test('database backup snapshots committed WAL data while another reader is active', ({}, info) => {
+  mkdirSync(info.outputDir, { recursive: true })
+  const path = info.outputPath('source.db')
+  const target = info.outputPath("backup ' with spaces.db")
+  const db = new DatabaseSync(path)
+  try {
+    db.exec(`PRAGMA journal_mode = WAL;
+             CREATE TABLE articles (id INTEGER PRIMARY KEY, slug TEXT);
+             INSERT INTO articles VALUES (1, 'first');
+             BEGIN;`)
+    expect(db.prepare('SELECT slug FROM articles').get().slug).toBe('first')
+    const writer = new DatabaseSync(path)
+    try {
+      writer.exec("INSERT INTO articles VALUES (2, 'second')")
+    } finally {
+      writer.close()
+    }
+
+    try {
+      cli(path, 'db', 'backup', '--out', target)
+    } finally {
+      db.exec('ROLLBACK')
+    }
+
+    expect(existsSync(target + '-wal')).toBe(false)
+    expect(JSON.parse(cli(target, 'db', 'status', '--json')).article_count).toBe(2)
+    const snapshot = new DatabaseSync(target, { readOnly: true })
+    try {
+      expect(snapshot.prepare('PRAGMA integrity_check').get().integrity_check).toBe('ok')
+      expect(snapshot.prepare('SELECT slug FROM articles ORDER BY id').all().map(row => row.slug))
+        .toEqual(['first', 'second'])
+    } finally {
+      snapshot.close()
+    }
+
+    const before = readFileSync(target)
+    const duplicate = spawnSync(resolve(process.env.CMS_BIN), ['--db', path, 'db', 'backup', '--out', target], {
+      encoding: 'utf8',
+      timeout: 30000,
+    })
+    expect(duplicate.status).toBe(1)
+    expect(duplicate.stderr).toContain('backup destination already exists')
+    expect(readFileSync(target)).toEqual(before)
+  } finally {
+    db.close()
+  }
+})
