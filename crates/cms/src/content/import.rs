@@ -130,8 +130,7 @@ impl Snapshot {
                 "invalid or duplicate snapshot revision {}",
                 item.id
             );
-            super::validate_title(&item.title)?;
-            super::validate_body(&item.body)?;
+            super::validate_text(&item.title, &item.body)?;
             let blocks = if item.blocks.is_null() {
                 None
             } else {
@@ -296,7 +295,8 @@ pub(crate) fn import_json(
     match fs::metadata(path) {
         Ok(_) => {
             let mut db = open_read_only(path)?;
-            snapshot.inspect(&db.transaction()?, actor)?;
+            let tx = db.transaction()?;
+            snapshot.inspect(&tx, actor)?;
         }
         Err(error) if error.kind() == ErrorKind::NotFound => ensure!(
             snapshot.withdrawals.is_empty(),
