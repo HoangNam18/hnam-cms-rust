@@ -588,6 +588,37 @@ test('operator can list and revoke all sessions without disclosing tokens', asyn
   }
 })
 
+test('revision pruning previews candidates and preserves audited and current revisions', async ({ page }, info) => {
+  const { url, stop, db } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Prune history', 'Text one')
+    await save(page)
+    await publish(page, 'Prune history')
+    const api = url + '/api/v1/articles/prune-history'
+    const first = await (await page.request.get(api)).json()
+    await body(page).fill('Old unpublished text')
+    await save(page)
+    const older = await (await page.request.get(api)).json()
+    await body(page).fill('Current unpublished text')
+    await save(page)
+    const before = await (await page.request.get(api)).json()
+    const options = ['-db', db, 'revisions', 'prune', '-slug', 'prune-history', '-keep', '1']
+    const prune = (...flags) => JSON.parse(execFileSync(resolve(process.env.CMS_BIN), [...options, ...flags],
+      { encoding: 'utf8', timeout: 30000 }))
+    expect(prune('--dry-run')).toEqual([older.draft_revision_id])
+    expect(await (await page.request.get(api)).json()).toEqual(before)
+    expect(prune()).toEqual([older.draft_revision_id])
+    const history = await (await page.request.get(api)).json()
+    expect(history.revisions.map(revision => revision.id)).toEqual([before.draft_revision_id, first.draft_revision_id])
+    expect(history.lock_version).toBe(before.lock_version)
+    expect(await (await page.request.get(url + '/articles/prune-history')).text()).toContain('Text one')
+    expect(prune('--dry-run')).toEqual([])
+  } finally {
+    await stop()
+  }
+})
+
 test('publisher schedules a reviewed revision and cancels it from the article', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
