@@ -13,8 +13,6 @@ pub(super) fn load(env: &mut Environment<'static>, directory: Option<&Path>) -> 
     if let Some(source) = directory.map(read).transpose()?.flatten() {
         env.add_template_owned(PAGE, source)
             .context("parse public template page.html")?;
-    } else {
-        env.add_template(PAGE, include_str!("../page.html"))?;
     }
     Ok(())
 }

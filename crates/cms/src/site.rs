@@ -1,8 +1,4 @@
-use std::{
-    net::SocketAddr,
-    path::{Path as FilePath, PathBuf},
-    sync::Arc,
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -105,17 +101,18 @@ pub async fn serve(
     addr: &str,
     origin: Option<&str>,
     metrics_addr: Option<&str>,
-    templates_dir: Option<&FilePath>,
+    templates_dir: Option<&std::path::Path>,
 ) -> Result<()> {
     let checkpoint_db = db.clone();
     let mut templates = Environment::new();
-    template_override::load(&mut templates, templates_dir)?;
+    templates.add_template(PAGE, include_str!("page.html"))?;
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
     templates.add_function("heading_outline", headings::outline);
+    template_override::load(&mut templates, templates_dir)?;
     let app = Router::new()
         .route("/admin", get(shell))
         .route("/admin/", get(shell))
