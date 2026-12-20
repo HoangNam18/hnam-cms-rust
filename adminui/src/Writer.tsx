@@ -5,11 +5,12 @@ import Paragraph from '@tiptap/extension-paragraph'
 import Text from '@tiptap/extension-text'
 import Heading from '@tiptap/extension-heading'
 import Bold from '@tiptap/extension-bold'
+import Blockquote from '@tiptap/extension-blockquote'
 import Link from '@tiptap/extension-link'
 import HardBreak from '@tiptap/extension-hard-break'
 import { BulletList, ListItem } from '@tiptap/extension-list'
 import { UndoRedo, Placeholder } from '@tiptap/extensions'
-import { Heading2, Bold as BoldIcon, List, Link2, Undo2, Redo2 } from 'lucide-react'
+import { Heading2, Bold as BoldIcon, List, Quote, Link2, Undo2, Redo2 } from 'lucide-react'
 import { documentFor, serialize, type Revision } from './content'
 import { useLanguage } from './i18n'
 
@@ -39,6 +40,7 @@ export default function Writer({
       Text,
       Heading.configure({ levels: [2] }),
       Bold,
+      Blockquote.extend({ content: 'paragraph+' }),
       BulletList,
       ListItem.extend({ content: 'paragraph' }),
       HardBreak,
@@ -68,6 +70,7 @@ export default function Writer({
       editor && {
         heading: editor.isActive('heading'),
         bold: editor.isActive('bold'),
+        blockquote: editor.isActive('blockquote'),
         bulletList: editor.isActive('bulletList'),
         link: editor.isActive('link'),
         selectionEmpty: editor.state.selection.empty,
@@ -127,7 +130,7 @@ export default function Writer({
           type="button"
           title={t('Tiêu đề phụ', 'Heading')}
           aria-pressed={toolbar.heading}
-          disabled={toolbar.bulletList}
+          disabled={toolbar.bulletList || toolbar.blockquote}
           onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
         >
           <Heading2 />
@@ -144,9 +147,19 @@ export default function Writer({
           type="button"
           title={t('Danh sách', 'List')}
           aria-pressed={toolbar.bulletList}
+          disabled={toolbar.blockquote}
           onClick={() => editor.chain().focus().toggleBulletList().run()}
         >
           <List />
+        </button>
+        <button
+          type="button"
+          title={t('Trích dẫn', 'Blockquote')}
+          aria-pressed={toolbar.blockquote}
+          disabled={toolbar.bulletList}
+          onClick={() => editor.chain().focus().toggleBlockquote().run()}
+        >
+          <Quote />
         </button>
         <button
           type="button"
