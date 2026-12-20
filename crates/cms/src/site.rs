@@ -200,7 +200,7 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
-            "404 page not found\n",
+            Html(include_str!("not-found.html")),
         )
             .into_response(),
         Ok(Err(error)) => server_error(error),
