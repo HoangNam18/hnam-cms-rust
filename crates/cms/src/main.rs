@@ -43,6 +43,8 @@ enum Command {
         addr: String,
         #[arg(long)]
         origin: Option<String>,
+        #[arg(long)]
+        metrics_addr: Option<String>,
     },
     /// Save a new unpublished article from a UTF-8 text file.
     Draft {
@@ -151,6 +153,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "username"
                     | "role"
                     | "keep"
+                    | "metrics-addr"
             )
         ) {
             *expect_value = name == flag;
@@ -186,9 +189,18 @@ fn run(cli: Cli) -> Result<()> {
             drop(schedules::open_worker(&db)?);
             tokio::runtime::Runtime::new()?.block_on(schedules::worker(db, once))?;
         }
-        Command::Serve { addr, origin } => {
+        Command::Serve {
+            addr,
+            origin,
+            metrics_addr,
+        } => {
             drop(content::open_for_write(&db)?);
-            tokio::runtime::Runtime::new()?.block_on(site::serve(db, &addr, origin.as_deref()))?;
+            tokio::runtime::Runtime::new()?.block_on(site::serve(
+                db,
+                &addr,
+                origin.as_deref(),
+                metrics_addr.as_deref(),
+            ))?;
         }
         Command::Draft { slug, title, file } => {
             let body = read_body(&file)?;

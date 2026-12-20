@@ -14,7 +14,7 @@ const body = (page) => page.getByRole('textbox', { name: 'Nội dung bài viết
 const preview = (page) => page.frameLocator('iframe')
 const password = randomBytes(20).toString('hex')
 
-async function start(info, roles) {
+async function start(info, roles, options = []) {
   if (!process.env.CMS_BIN) throw Error('Set CMS_BIN to the compiled server executable.')
   const bin = resolve(process.env.CMS_BIN)
   mkdirSync(info.outputDir, { recursive: true })
@@ -25,19 +25,20 @@ async function start(info, roles) {
       timeout: 30000,
     })
   }
-  const server = spawn(bin, ['-db', db, 'serve', '-addr', '127.0.0.1:0'])
+  const server = spawn(bin, ['-db', db, 'serve', '-addr', '127.0.0.1:0', ...options])
+  let text = ''
   const url = await new Promise((accept, reject) => {
-    let text = ''
     server.stderr.on('data', (chunk) => {
       text += chunk
-      const match = text.match(/http:\/\/127\.0\.0\.1:\d+/)
-      if (match) accept(match[0])
+      const match = text.match(/Serving CMS at (http:\/\/127\.0\.0\.1:\d+)/)
+      if (match) accept(match[1])
     })
     server.on('exit', () => reject(Error(text)))
     server.on('error', reject)
   })
   return {
     url,
+    log: () => text,
     db,
     server,
     stop: async () => {
@@ -614,6 +615,30 @@ test('revision pruning previews candidates and preserves audited and current rev
     expect(history.lock_version).toBe(before.lock_version)
     expect(await (await page.request.get(url + '/articles/prune-history')).text()).toContain('Text one')
     expect(prune('--dry-run')).toEqual([])
+  } finally {
+    await stop()
+  }
+})
+
+test('Prometheus metrics use an opt-in loopback listener and bounded labels', async ({ request }, info) => {
+  const { url, stop, log } = await start(info, [], ['-metrics-addr', '127.0.0.1:0'])
+  try {
+    await expect.poll(log).toContain('Serving metrics at ')
+    const match = log().match(/Serving metrics at (http:\/\/127\.0\.0\.1:\d+)/)
+    expect(match).not.toBeNull()
+    const metrics = match[1] + '/metrics'
+    expect((await request.get(url + '/metrics')).status()).toBe(404)
+    expect((await request.get(url + '/articles/private-test-slug')).status()).toBe(404)
+    expect((await request.get(url + '/')).status()).toBe(200)
+    expect((await request.get(match[1] + '/')).status()).toBe(404)
+    const response = await request.get(metrics)
+    expect(response.headers()['content-type']).toContain('version=0.0.4')
+    const data = await response.text()
+    expect(data).toMatch(/hnam_cms_http_requests_total\{status_class="2xx"\} 1/)
+    expect(data).toMatch(/hnam_cms_http_requests_total\{status_class="4xx"\} 2/)
+    expect(data).toContain('hnam_cms_http_request_duration_seconds_count 3')
+    expect(data).toContain('hnam_cms_sqlite_errors_total 0')
+    expect(data).not.toContain('private-test-slug')
   } finally {
     await stop()
   }

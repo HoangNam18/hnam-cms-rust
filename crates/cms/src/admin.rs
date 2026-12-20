@@ -207,6 +207,7 @@ fn failure(status: StatusCode, code: &str) -> Response {
 }
 
 fn response_error(error: anyhow::Error) -> Response {
+    crate::site::metrics::sqlite_error(&error);
     match error.downcast::<ClientError>() {
         Ok(ClientError::Unauthorized) => {
             failure(StatusCode::UNAUTHORIZED, "authentication_required")
