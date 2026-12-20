@@ -27,6 +27,7 @@ struct Site {
 }
 
 pub(crate) mod metrics;
+pub(crate) mod static_export;
 
 #[derive(Serialize)]
 struct Summary {
