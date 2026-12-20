@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}
   <title>{{ title }}</title>
+  {% if canonical_url %}
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="{{ title }}">
+  <meta property="og:url" content="{{ canonical_url }}">
+  <meta property="og:description" content="{{ body|article_description }}">
+  <meta name="twitter:card" content="summary">
+  {% endif %}
   <style>
     :root { color-scheme: light; font: 17px/1.65 system-ui, sans-serif; color: #172c29; background: #f8f7f2; }
     body { max-width: 44rem; margin: 0 auto; padding: clamp(1.25rem, 6vw, 4rem); }
