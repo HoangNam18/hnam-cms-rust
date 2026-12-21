@@ -166,7 +166,7 @@ The first instance uses the database `/tmp/hnam-a/cms.db` and serves http://127.
 
 ## Preview a Joomla import
 
-To preview importing articles from a Joomla export, run a dry run. The export is a JSON array of objects with Joomla content fields (`id`, `alias`, `title`, `introtext`, `fulltext`, `state`, `created`, and `images`). The report lists the mapped CMS fields, slug conflicts (rows repeating a slug or matching a slug already in the database), media files that are missing under `--media-dir`, and per-row validation errors. A dry run writes no article rows and does not create the database.
+To preview importing articles from a Joomla export, run a dry run. The export is a JSON array of objects with Joomla content fields (`id`, `alias`, `title`, `introtext`, `fulltext`, `state`, `created`, and `images`). The report lists the mapped CMS fields, slug conflicts (rows repeating a slug or matching a slug already in the database), media files that are missing under `--media-dir` (reported as unchecked when no media directory is supplied), and per-row validation errors. A dry run writes no article rows and does not create the database.
 
 ```sh
 cargo run --locked -- --db "$demo_dir/cms.db" import-dry-run \

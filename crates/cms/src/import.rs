@@ -6,7 +6,7 @@
 //! `image_intro` / `image_fulltext` paths). Parsing produces typed
 //! [`ArticleCandidate`] records for rows that pass validation and collects
 //! row-level [`RowError`]s for the rest, plus [`SlugConflict`]s and
-//! [`MissingMedia`] references. Nothing here writes article rows: the dry
+//! [`MediaFinding`] references. Nothing here writes article rows: the dry
 //! run takes the slugs already in the database as plain data and a media
 //! root to stat files against, and touches neither.
 
@@ -79,6 +79,18 @@ pub struct ArticleCandidate {
     pub media: Vec<String>,
 }
 
+/// The kind of a row-level problem, so callers can branch on what went
+/// wrong without parsing English messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowErrorKind {
+    /// A field value failed validation or the row could not be parsed.
+    Invalid,
+    /// The slug repeats an earlier export row.
+    DuplicateInExport,
+    /// The slug already exists in the target database.
+    AlreadyInDatabase,
+}
+
 /// A single validation problem on a single export row. Rows are counted
 /// from 1 in export order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,19 +98,42 @@ pub struct RowError {
     pub row: usize,
     pub source_id: Option<i64>,
     pub field: &'static str,
+    pub kind: RowErrorKind,
     pub message: String,
 }
 
-/// A media path referenced by a row that is not a file under the media
-/// root (or no media root was supplied). Missing media does not stop the
-/// row from becoming a candidate; it is reported so the operator can
-/// copy the files over before a real import.
+/// What a media reference resolution found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaStatus {
+    /// The reference is not a file under the supplied media root (or is
+    /// an absolute path or escapes the root with `..`).
+    Missing,
+    /// No media root was supplied, so the reference could not be
+    /// checked at all.
+    Unchecked,
+}
+
+impl MediaStatus {
+    fn label(self) -> &'static str {
+        match self {
+            MediaStatus::Missing => "missing",
+            MediaStatus::Unchecked => "unchecked",
+        }
+    }
+}
+
+/// A media path referenced by a row, with whether the file is missing
+/// or simply unchecked because no media root was supplied. Media
+/// findings do not stop the row from becoming a candidate; they are
+/// reported so the operator can copy the files over before a real
+/// import.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MissingMedia {
+pub struct MediaFinding {
     pub row: usize,
     pub source_id: Option<i64>,
     pub field: &'static str,
     pub reference: String,
+    pub status: MediaStatus,
 }
 
 /// A slug claimed by more than one export row, or already present in the
@@ -117,7 +152,7 @@ pub struct DryRunReport {
     pub total_rows: usize,
     pub candidates: Vec<ArticleCandidate>,
     pub errors: Vec<RowError>,
-    pub missing_media: Vec<MissingMedia>,
+    pub media_findings: Vec<MediaFinding>,
     pub slug_conflicts: Vec<SlugConflict>,
 }
 
@@ -154,16 +189,24 @@ impl DryRunReport {
                 conflict.slug, rows, existing
             ));
         }
-        out.push_str(&format!("Missing media: {}\n", self.missing_media.len()));
-        if self.missing_media.is_empty() {
+        let missing_count = self
+            .media_findings
+            .iter()
+            .filter(|finding| finding.status == MediaStatus::Missing)
+            .count();
+        let unchecked_count = self.media_findings.len() - missing_count;
+        out.push_str(&format!("Missing media: {missing_count}\n"));
+        out.push_str(&format!("Unchecked media: {unchecked_count}\n"));
+        if self.media_findings.is_empty() {
             out.push_str("  none\n");
         }
-        for missing in &self.missing_media {
+        for finding in &self.media_findings {
             out.push_str(&format!(
-                "  {} {}: {}\n",
-                locate(missing.row, missing.source_id),
-                missing.field,
-                missing.reference
+                "  {} {}: {} ({})\n",
+                locate(finding.row, finding.source_id),
+                finding.field,
+                finding.reference,
+                finding.status.label()
             ));
         }
         out.push_str(&format!("Row errors: {}\n", self.errors.len()));
@@ -231,8 +274,8 @@ pub fn dry_run(
         serde_json::from_str(export).context("parse Joomla export as a JSON array of rows")?;
 
     let mut candidates = Vec::new();
-    let mut errors = Vec::new();
-    let mut missing_media = Vec::new();
+    let mut errors: Vec<RowError> = Vec::new();
+    let mut media_findings = Vec::new();
     let mut conflicts: BTreeMap<String, ConflictBuilder> = BTreeMap::new();
     let mut first_row_by_slug: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -246,35 +289,37 @@ pub fn dry_run(
                     row: row_number,
                     source_id,
                     field: "row",
+                    kind: RowErrorKind::Invalid,
                     message: format!("cannot parse row: {error}"),
                 });
                 continue;
             }
         };
         let errors_before = errors.len();
-        let mut push_error = |field: &'static str, message: String| {
+        let mut push_error = |field: &'static str, kind: RowErrorKind, message: String| {
             errors.push(RowError {
                 row: row_number,
                 source_id: parsed.id,
                 field,
+                kind,
                 message,
             });
         };
 
         if parsed.id.is_none() {
-            push_error("id", "id is required".to_owned());
+            push_error("id", RowErrorKind::Invalid, "id is required".to_owned());
         }
 
         let slug = match &parsed.alias {
             Some(alias) => match content::validate_slug(alias) {
                 Ok(()) => Some(alias.clone()),
                 Err(error) => {
-                    push_error("alias", format!("{error:#}"));
+                    push_error("alias", RowErrorKind::Invalid, format!("{error:#}"));
                     None
                 }
             },
             None => {
-                push_error("alias", "alias is required".to_owned());
+                push_error("alias", RowErrorKind::Invalid, "alias is required".to_owned());
                 None
             }
         };
@@ -283,19 +328,19 @@ pub fn dry_run(
             Some(title) => match content::validate_title(title) {
                 Ok(()) => Some(title.trim().to_owned()),
                 Err(error) => {
-                    push_error("title", format!("{error:#}"));
+                    push_error("title", RowErrorKind::Invalid, error.to_string());
                     None
                 }
             },
             None => {
-                push_error("title", "title is required".to_owned());
+                push_error("title", RowErrorKind::Invalid, "title is required".to_owned());
                 None
             }
         };
 
         let body = join_body(&parsed.introtext, &parsed.fulltext);
         if let Err(error) = content::validate_body(&body) {
-            push_error("body", format!("{error:#}"));
+            push_error("body", RowErrorKind::Invalid, error.to_string());
         }
 
         let published = match parsed.state {
@@ -304,6 +349,7 @@ pub fn dry_run(
             state => {
                 push_error(
                     "state",
+                    RowErrorKind::Invalid,
                     format!("state must be 0 (unpublished) or 1 (published), got {state}"),
                 );
                 None
@@ -318,6 +364,7 @@ pub fn dry_run(
                 } else {
                     push_error(
                         "created",
+                        RowErrorKind::Invalid,
                         format!("created must be YYYY-MM-DD HH:MM:SS or RFC 3339, got {created}"),
                     );
                     None
@@ -328,12 +375,13 @@ pub fn dry_run(
 
         let media = media_references(parsed.images.as_ref());
         for (field, reference) in &media {
-            if media_is_missing(reference, media_dir) {
-                missing_media.push(MissingMedia {
+            if let Some(status) = media_status(reference, media_dir) {
+                media_findings.push(MediaFinding {
                     row: row_number,
                     source_id: parsed.id,
                     field,
                     reference: reference.clone(),
+                    status,
                 });
             }
         }
@@ -350,11 +398,13 @@ pub fn dry_run(
                 builder.existing = true;
                 push_error(
                     "alias",
+                    RowErrorKind::AlreadyInDatabase,
                     format!("slug already exists in the database: {slug}"),
                 );
             } else if let Some(first_row) = first_row_by_slug.get(slug) {
                 push_error(
                     "alias",
+                    RowErrorKind::DuplicateInExport,
                     format!("duplicate slug in export (first seen at row {first_row}): {slug}"),
                 );
             }
@@ -389,7 +439,7 @@ pub fn dry_run(
         total_rows: values.len(),
         candidates,
         errors,
-        missing_media,
+        media_findings,
         slug_conflicts,
     })
 }
@@ -402,49 +452,37 @@ fn join_body(introtext: &str, fulltext: &str) -> String {
         .join("\n\n")
 }
 
+fn image_paths(images: &serde_json::Value) -> (String, String) {
+    let string = |value: Option<&serde_json::Value>| -> String {
+        value
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    (
+        string(images.get("image_intro")),
+        string(images.get("image_fulltext")),
+    )
+}
+
 fn media_references(images: Option<&serde_json::Value>) -> Vec<(&'static str, String)> {
     let Some(images) = images else {
         return Vec::new();
     };
-    let mut references = Vec::new();
-    let (image_intro_owned, image_fulltext_owned) = match images {
-        serde_json::Value::Object(obj) => {
-            let intro: String = obj
-                .get("image_intro")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_owned())
-                .unwrap_or_default();
-            let fulltext: String = obj
-                .get("image_fulltext")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_owned())
-                .unwrap_or_default();
-            (intro, fulltext)
-        }
-        serde_json::Value::String(s) => {
-            let (intro, fulltext) = if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(s)
-            {
-                let intro: String = parsed
-                    .get("image_intro")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_owned())
-                    .unwrap_or_default();
-                let fulltext: String = parsed
-                    .get("image_fulltext")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_owned())
-                    .unwrap_or_default();
-                (intro, fulltext)
-            } else {
-                (s.to_owned(), String::new())
-            };
-            (intro, fulltext)
+    let (intro, fulltext) = match images {
+        serde_json::Value::Object(_) => image_paths(images),
+        serde_json::Value::String(encoded) => {
+            match serde_json::from_str::<serde_json::Value>(encoded) {
+                Ok(parsed) => image_paths(&parsed),
+                Err(_) => (encoded.clone(), String::new()),
+            }
         }
         _ => (String::new(), String::new()),
     };
+    let mut references = Vec::new();
     for (field, path) in [
-        ("images.image_intro", image_intro_owned.as_str()),
-        ("images.image_fulltext", image_fulltext_owned.as_str()),
+        ("images.image_intro", intro.as_str()),
+        ("images.image_fulltext", fulltext.as_str()),
     ] {
         let path = path.trim();
         if !path.is_empty() {
@@ -454,9 +492,9 @@ fn media_references(images: Option<&serde_json::Value>) -> Vec<(&'static str, St
     references
 }
 
-fn media_is_missing(reference: &str, media_dir: Option<&Path>) -> bool {
+fn media_status(reference: &str, media_dir: Option<&Path>) -> Option<MediaStatus> {
     let Some(media_dir) = media_dir else {
-        return true;
+        return Some(MediaStatus::Unchecked);
     };
     let relative = Path::new(reference);
     if relative.is_absolute()
@@ -464,9 +502,9 @@ fn media_is_missing(reference: &str, media_dir: Option<&Path>) -> bool {
             .components()
             .any(|component| matches!(component, std::path::Component::ParentDir))
     {
-        return true;
+        return Some(MediaStatus::Missing);
     }
-    !media_dir.join(relative).is_file()
+    (!media_dir.join(relative).is_file()).then_some(MediaStatus::Missing)
 }
 
 fn valid_created(value: &str) -> bool {
@@ -566,17 +604,17 @@ mod tests {
         assert!(!duplicate.existing);
         assert_eq!(existing.rows, [3]);
         assert!(existing.existing);
-        assert!(
-            report
-                .errors
-                .iter()
-                .any(|error| error.row == 2 && error.message.contains("duplicate slug"))
-        );
-        assert!(
-            report
-                .errors
-                .iter()
-                .any(|error| error.row == 3 && error.message.contains("already exists"))
+        let kinds: Vec<(usize, RowErrorKind)> = report
+            .errors
+            .iter()
+            .map(|error| (error.row, error.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (2, RowErrorKind::DuplicateInExport),
+                (3, RowErrorKind::AlreadyInDatabase),
+            ]
         );
     }
 
@@ -591,13 +629,29 @@ mod tests {
         let report = dry_run(export, &slugs(&[]), Some(tmp.path())).unwrap();
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.candidates[0].media, ["present.jpg", "gone.jpg"]);
-        assert_eq!(report.missing_media.len(), 1);
-        assert_eq!(report.missing_media[0].reference, "gone.jpg");
-        assert_eq!(report.missing_media[0].field, "images.image_fulltext");
-        assert_eq!(report.missing_media[0].source_id, Some(9));
+        assert_eq!(report.media_findings.len(), 1);
+        let missing = &report.media_findings[0];
+        assert_eq!(missing.reference, "gone.jpg");
+        assert_eq!(missing.field, "images.image_fulltext");
+        assert_eq!(missing.source_id, Some(9));
+        assert_eq!(missing.status, MediaStatus::Missing);
 
+        // Without a media root, nothing can be checked: the references
+        // are reported as unchecked rather than missing.
         let unrooted = dry_run(export, &slugs(&[]), None).unwrap();
-        assert_eq!(unrooted.missing_media.len(), 2);
+        assert_eq!(unrooted.media_findings.len(), 2);
+        assert!(
+            unrooted
+                .media_findings
+                .iter()
+                .all(|finding| finding.status == MediaStatus::Unchecked)
+        );
+        let unchecked: Vec<&str> = unrooted
+            .media_findings
+            .iter()
+            .map(|finding| finding.reference.as_str())
+            .collect();
+        assert_eq!(unchecked, ["present.jpg", "gone.jpg"]);
     }
 
     #[test]
@@ -624,10 +678,11 @@ mod tests {
         assert!(text.contains("images.image_intro -> media"), "{text}");
         assert!(text.contains("slug dup-slug at rows 1, 2"), "{text}");
         assert!(
-            text.contains("row 1 (id 1) images.image_intro: missing.jpg"),
+            text.contains("row 1 (id 1) images.image_intro: missing.jpg (unchecked)"),
             "{text}"
         );
         assert!(text.contains("row 2 (id 2) title:"), "{text}");
+        assert!(text.contains("duplicate slug in export"), "{text}");
         assert!(text.ends_with("No article rows were written.\n"), "{text}");
         for field in MAPPED_FIELDS {
             assert!(text.contains(&format!("{} -> {}", field.source, field.target)));

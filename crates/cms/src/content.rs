@@ -139,20 +139,75 @@ pub fn validate_slug(slug: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_title(title: &str) -> Result<()> {
+pub const MAX_TITLE_CHARS: usize = 200;
+
+/// Typed validation failure for an article title, carrying the limits so
+/// callers can render their own wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleError {
+    Empty,
+    TooLong { chars: usize, max: usize },
+}
+
+impl std::fmt::Display for TitleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TitleError::Empty => write!(f, "title must not be empty"),
+            TitleError::TooLong { chars, max } => {
+                write!(f, "title must have at most {max} characters (got {chars})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TitleError {}
+
+/// Typed validation failure for an article body, carrying the limits so
+/// callers can render their own wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyError {
+    Empty,
+    TooLong { bytes: usize, max: usize },
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BodyError::Empty => write!(f, "body must not be empty"),
+            BodyError::TooLong { bytes, max } => {
+                write!(f, "body must be at most {max} bytes of UTF-8 text (got {bytes})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BodyError {}
+
+pub fn validate_title(title: &str) -> std::result::Result<(), TitleError> {
     let title = title.trim();
-    ensure!(
-        !title.is_empty() && title.chars().count() <= 200,
-        "title must have 1–200 characters"
-    );
+    if title.is_empty() {
+        return Err(TitleError::Empty);
+    }
+    let chars = title.chars().count();
+    if chars > MAX_TITLE_CHARS {
+        return Err(TitleError::TooLong {
+            chars,
+            max: MAX_TITLE_CHARS,
+        });
+    }
     Ok(())
 }
 
-pub fn validate_body(body: &str) -> Result<()> {
-    ensure!(
-        !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
-        "body must have 1 byte–1 MiB of UTF-8 text"
-    );
+pub fn validate_body(body: &str) -> std::result::Result<(), BodyError> {
+    if body.trim().is_empty() {
+        return Err(BodyError::Empty);
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Err(BodyError::TooLong {
+            bytes: body.len(),
+            max: MAX_BODY_BYTES,
+        });
+    }
     Ok(())
 }
 
