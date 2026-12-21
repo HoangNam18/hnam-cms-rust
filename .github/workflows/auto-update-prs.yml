@@ -1,0 +1,248 @@
+name: Auto-update PRs
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview updates and conflict comments without modifying PRs'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-update-prs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update-prs:
+    name: Update open PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - name: Update behind PRs and notify on conflicts
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const baseBranch = 'main';
+            const repoFullName = `${owner}/${repo}`.toLowerCase();
+            const dryRun = process.env.DRY_RUN === 'true';
+            const MAX_RETRIES = 3;
+            const RETRY_DELAY_MS = 5000;
+
+            const updated = [];
+            const conflicts = [];
+            const upToDate = [];
+            const skipped = [];
+            const errors = [];
+
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const sanitize = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+            const formatList = (items) => (items.length ? items.join(', ') : '—');
+            const isForkPr = (pr) => !pr.head.repo || pr.head.repo.full_name.toLowerCase() !== repoFullName;
+
+            async function getPull(pullNumber) {
+              const { data } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pullNumber,
+              });
+              return data;
+            }
+
+            async function hasConflictComment(pullNumber, marker) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: pullNumber,
+                per_page: 100,
+              });
+              return comments.some((comment) => (comment.body || '').includes(marker));
+            }
+
+            async function notifyConflict(pr, headSha) {
+              const marker = `<!-- auto-update-conflict:${headSha} -->`;
+              const alreadyNotified = await hasConflictComment(pr.number, marker);
+              if (alreadyNotified) {
+                core.info(`PR #${pr.number}: conflict already notified for ${headSha.slice(0, 7)}`);
+                conflicts.push(`#${pr.number} (already notified)`);
+                return;
+              }
+
+              const author = pr.user && pr.user.login ? `@${pr.user.login}` : 'author';
+              const body = [
+                marker,
+                `Hi ${author}, this pull request has merge conflicts with \`${baseBranch}\` and could not be updated automatically.`,
+                '',
+                `Please rebase or merge \`${baseBranch}\` into your branch and resolve the conflicts.`,
+              ].join('\n');
+
+              if (dryRun) {
+                core.info(`[dry-run] PR #${pr.number}: would comment tagging ${author} for conflict on ${headSha.slice(0, 7)}`);
+                conflicts.push(`#${pr.number} (dry-run: would notify ${author})`);
+                return;
+              }
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pr.number,
+                body,
+              });
+              core.info(`PR #${pr.number}: commented tagging ${author} for conflict on ${headSha.slice(0, 7)}`);
+              conflicts.push(`#${pr.number} (notified ${author})`);
+            }
+
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              base: baseBranch,
+              per_page: 100,
+            });
+
+            core.info(`Found ${openPrs.length} open PR(s) targeting ${baseBranch} (dry_run=${dryRun}).`);
+
+            const candidates = [];
+            for (const pr of openPrs) {
+              if (pr.draft) {
+                core.info(`PR #${pr.number}: skipped (draft)`);
+                skipped.push(`#${pr.number} (draft)`);
+                continue;
+              }
+              if (pr.user && pr.user.login === 'dependabot[bot]') {
+                core.info(`PR #${pr.number}: skipped (dependabot)`);
+                skipped.push(`#${pr.number} (dependabot)`);
+                continue;
+              }
+              candidates.push(pr.number);
+            }
+
+            const resolved = [];
+            let pending = [...candidates];
+
+            for (let attempt = 0; attempt <= MAX_RETRIES && pending.length > 0; attempt++) {
+              if (attempt > 0) {
+                core.info(`Retrying ${pending.length} PR(s) with unknown mergeable state (attempt ${attempt}/${MAX_RETRIES})...`);
+                await sleep(RETRY_DELAY_MS);
+              }
+
+              const nextPending = [];
+              for (const pullNumber of pending) {
+                try {
+                  const detail = await getPull(pullNumber);
+                  const state = detail.mergeable_state;
+                  if (attempt < MAX_RETRIES && (state === null || state === undefined || state === 'unknown') && detail.mergeable === null) {
+                    nextPending.push(pullNumber);
+                  } else {
+                    resolved.push(detail);
+                  }
+                } catch (err) {
+                  const msg = sanitize(err.message || err);
+                  core.warning(`PR #${pullNumber}: failed to fetch details: ${msg}`);
+                  errors.push(`#${pullNumber} (fetch failed: ${msg})`);
+                }
+              }
+              pending = nextPending;
+            }
+
+            for (const detail of resolved) {
+              const num = detail.number;
+              const headSha = detail.head.sha;
+              const state = detail.mergeable_state;
+              const fork = isForkPr(detail);
+
+              try {
+                if (detail.draft) {
+                  core.info(`PR #${num}: skipped (draft)`);
+                  skipped.push(`#${num} (draft)`);
+                  continue;
+                }
+
+                if (state === 'dirty' || detail.mergeable === false) {
+                  await notifyConflict(detail, headSha);
+                  continue;
+                }
+
+                if (state === null || state === undefined || state === 'unknown') {
+                  core.info(`PR #${num}: skipped (mergeable_state unknown after retries)`);
+                  skipped.push(`#${num} (unknown state)`);
+                  continue;
+                }
+
+                if (state === 'behind') {
+                  if (fork) {
+                    core.info(`PR #${num}: skipped update (fork branch behind ${baseBranch})`);
+                    skipped.push(`#${num} (fork behind)`);
+                    continue;
+                  }
+
+                  if (dryRun) {
+                    core.info(`[dry-run] PR #${num}: would update branch from ${baseBranch} (expected_head_sha=${headSha.slice(0, 7)})`);
+                    updated.push(`#${num} (dry-run)`);
+                    continue;
+                  }
+
+                  try {
+                    await github.rest.pulls.updateBranch({
+                      owner,
+                      repo,
+                      pull_number: num,
+                      expected_head_sha: headSha,
+                    });
+                    core.info(`PR #${num}: updated branch from ${baseBranch}`);
+                    updated.push(`#${num}`);
+                  } catch (updateErr) {
+                    const status = updateErr.status;
+                    const errMsg = String(updateErr.message || '');
+                    const errLower = errMsg.toLowerCase();
+
+                    if (status === 422 && errLower.includes('conflict')) {
+                      await notifyConflict(detail, headSha);
+                    } else if (status === 422 && errLower.includes('expected head sha')) {
+                      core.info(`PR #${num}: skipped (head changed concurrently)`);
+                      skipped.push(`#${num} (head changed)`);
+                    } else if (status === 422 && (errLower.includes('no commits') || errLower.includes('up to date'))) {
+                      core.info(`PR #${num}: already up to date`);
+                      upToDate.push(`#${num}`);
+                    } else {
+                      const cleanMsg = sanitize(errMsg);
+                      core.warning(`PR #${num}: updateBranch failed (${status || 'error'}): ${cleanMsg}`);
+                      errors.push(`#${num} (${status || 'error'}: ${cleanMsg})`);
+                    }
+                  }
+                  continue;
+                }
+
+                core.info(`PR #${num}: up to date (mergeable_state=${state})`);
+                upToDate.push(`#${num}`);
+              } catch (err) {
+                const msg = sanitize(err.message || err);
+                core.warning(`PR #${num}: unexpected error: ${msg}`);
+                errors.push(`#${num} (${msg})`);
+              }
+            }
+
+            core.summary
+              .addHeading(`Auto-update PRs${dryRun ? ' (dry run)' : ''}`, 2)
+              .addTable([
+                [
+                  { data: 'Category', header: true },
+                  { data: 'Count', header: true },
+                  { data: 'PRs', header: true },
+                ],
+                ['Updated', String(updated.length), formatList(updated)],
+                ['Conflicts', String(conflicts.length), formatList(conflicts)],
+                ['Up to date', String(upToDate.length), formatList(upToDate)],
+                ['Skipped', String(skipped.length), formatList(skipped)],
+                ['Errors', String(errors.length), formatList(errors)],
+              ]);
+            await core.summary.write();
