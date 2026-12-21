@@ -20,6 +20,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 
+#[cfg(test)]
+mod input_properties;
+
 #[derive(Parser)]
 #[command(version, about = "Self-hosted CMS for publishing articles")]
 struct Cli {
@@ -31,6 +34,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show or update the default and enabled site locales.
+    Locales {
+        #[arg(long)]
+        default: Option<String>,
+        #[arg(long)]
+        enabled: Option<String>,
+    },
+    /// Inspect the SQLite database.
+    Db {
+        #[command(subcommand)]
+        action: DatabaseCommand,
+    },
     /// Process scheduled publication jobs.
     Worker {
         #[arg(long)]
@@ -38,12 +53,23 @@ enum Command {
         #[arg(long, conflicts_with = "once")]
         status: bool,
     },
+    /// Export the published site as static HTML and a sitemap.
+    ExportStatic {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        origin: Option<String>,
+    },
     /// Serve the public website.
     Serve {
         #[arg(long, allow_hyphen_values = true, default_value = "127.0.0.1:8098")]
         addr: String,
         #[arg(long)]
         origin: Option<String>,
+        #[arg(long)]
+        metrics_addr: Option<String>,
+        #[arg(long)]
+        templates_dir: Option<PathBuf>,
     },
     /// Save a new unpublished article from a UTF-8 text file.
     Draft {
@@ -77,7 +103,20 @@ enum Command {
     /// Print the local revision history for an article as JSON.
     Revisions {
         #[arg(long, allow_hyphen_values = true)]
-        slug: String,
+        slug: Option<String>,
+        #[command(subcommand)]
+        action: Option<RevisionAction>,
+    },
+    /// Write a read-only JSON content snapshot to stdout.
+    ExportJson,
+    /// Import or validate a versioned content snapshot.
+    ImportJson {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        withdrawal_actor: Option<String>,
     },
     /// Manage local editorial accounts.
     User {
@@ -95,6 +134,33 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum DatabaseCommand {
+    /// Report schema version, journal mode, and row counts without migrating.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make and verify a SQLite snapshot while the CMS is running.
+    Backup {
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum RevisionAction {
+    /// Delete unreferenced historical revisions after retaining the newest entries.
+    Prune {
+        #[arg(long)]
+        slug: String,
+        #[arg(long)]
+        keep: u32,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum UserCommand {
     /// Create an account. Read its password from stdin.
     Create {
@@ -102,6 +168,16 @@ enum UserCommand {
         username: String,
         #[arg(long)]
         role: String,
+    },
+    /// List active session expiries without exposing credentials.
+    Sessions {
+        #[arg(long)]
+        username: String,
+    },
+    /// Revoke all sessions for an account.
+    RevokeSessions {
+        #[arg(long)]
+        username: String,
     },
     /// Disable an account and revoke its sessions.
     Disable {
@@ -133,6 +209,10 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "origin"
                     | "username"
                     | "role"
+                    | "keep"
+                    | "out"
+                    | "metrics-addr"
+                    | "templates-dir"
             )
         ) {
             *expect_value = name == flag;
@@ -157,6 +237,23 @@ fn read_body(path: &Path) -> Result<String> {
 fn run(cli: Cli) -> Result<()> {
     let db = std::path::absolute(&cli.db).context("resolve SQLite path")?;
     match cli.command {
+        Command::Locales { default, enabled } => {
+            let settings = content::locales::manage(&db, default.as_deref(), enabled.as_deref())?;
+            println!("{}", serde_json::to_string(&settings)?);
+        }
+        Command::Db {
+            action: DatabaseCommand::Status { json },
+        } => {
+            let status = content::database::status(&db)?;
+            if json {
+                println!("{}", serde_json::to_string(&status)?);
+            } else {
+                println!("{status}");
+            }
+        }
+        Command::Db {
+            action: DatabaseCommand::Backup { out },
+        } => content::database::backup(&db, &out)?,
         Command::Worker { once, status } => {
             if status {
                 println!(
@@ -168,9 +265,23 @@ fn run(cli: Cli) -> Result<()> {
             drop(schedules::open_worker(&db)?);
             tokio::runtime::Runtime::new()?.block_on(schedules::worker(db, once))?;
         }
-        Command::Serve { addr, origin } => {
+        Command::ExportStatic { out, origin } => {
+            site::static_export::export(&db, &out, origin.as_deref())?
+        }
+        Command::Serve {
+            addr,
+            origin,
+            metrics_addr,
+            templates_dir,
+        } => {
             drop(content::open_for_write(&db)?);
-            tokio::runtime::Runtime::new()?.block_on(site::serve(db, &addr, origin.as_deref()))?;
+            tokio::runtime::Runtime::new()?.block_on(site::serve(
+                db,
+                &addr,
+                origin.as_deref(),
+                metrics_addr.as_deref(),
+                templates_dir.as_deref(),
+            ))?;
         }
         Command::Draft { slug, title, file } => {
             let body = read_body(&file)?;
@@ -221,9 +332,41 @@ fn run(cli: Cli) -> Result<()> {
                 Default::default(),
             )?;
         }
-        Command::Revisions { slug } => {
-            let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
-            println!("{}", serde_json::to_string(&history)?);
+        Command::ExportJson => {
+            use std::io::Write as _;
+            writeln!(io::stdout().lock(), "{}", content::export_json(&db)?)?;
+        }
+        Command::ImportJson {
+            file,
+            dry_run,
+            withdrawal_actor,
+        } => {
+            let report =
+                content::import::import_json(&db, &file, withdrawal_actor.as_deref(), dry_run)?;
+            println!("{}", serde_json::to_string(&report)?);
+        }
+        Command::Revisions { slug, action } => {
+            if let Some(RevisionAction::Prune {
+                slug: target,
+                keep,
+                dry_run,
+            }) = action
+            {
+                ensure!(slug.is_none(), "place -slug after the prune subcommand");
+                let mut conn = if dry_run {
+                    content::open_read_only(&db)?
+                } else {
+                    content::open_for_write(&db)?
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string(&revisions::prune(&mut conn, &target, keep, dry_run)?)?
+                );
+            } else {
+                let slug = slug.context("-slug is required")?;
+                let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
+                println!("{}", serde_json::to_string(&history)?);
+            }
         }
         Command::User { action } => {
             let mut connection = content::open_for_write(&db)?;
@@ -240,6 +383,22 @@ fn run(cli: Cli) -> Result<()> {
                     let result = auth::create_user(&connection, &username, &role, secret);
                     password.fill(0);
                     result?;
+                }
+                UserCommand::Sessions { username } => {
+                    let expiries = auth::session_expiries(&connection, &username)?;
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "username": username, "count": expiries.len(), "expires_at": expiries,
+                        })
+                    );
+                }
+                UserCommand::RevokeSessions { username } => {
+                    let count = auth::revoke_sessions(&mut connection, &username)?;
+                    println!(
+                        "{}",
+                        serde_json::json!({"username": username, "revoked": count})
+                    );
                 }
                 UserCommand::Disable { username } => {
                     auth::disable_user(&mut connection, &username)?
