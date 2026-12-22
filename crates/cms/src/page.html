@@ -19,6 +19,25 @@
     article li { border: none; padding: .15em; }
     article p, article h2, article li { white-space: pre-wrap; }
     article p:empty { min-height: 1em; }
+    @media screen and (prefers-color-scheme: dark) {
+      :root { color-scheme: dark; color: #e5f0eb; background: #14211f; }
+      a { color: #9be7d3; }
+      a:focus, a:focus-visible { outline-color: #9be7d3; }
+      .skip-link { background: #14211f; }
+      header, li { border-color: #708781; }
+      time { color: #baccc5; }
+    }
+    @media screen and (prefers-contrast: more) {
+      :root { color: CanvasText; background: Canvas; }
+      time { color: inherit; }
+      .skip-link { background: Canvas; }
+      header, li { border-color: currentColor; }
+      a { color: LinkText; }
+      a:focus, a:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
+    }
+    @media (forced-colors: active) {
+      a:focus, a:focus-visible { outline: 3px solid Highlight; outline-offset: 4px; }
+    }
     .body { white-space: pre-wrap; overflow-wrap: anywhere; }
     {% if article and not preview %}
     @media print {
@@ -70,6 +89,7 @@
       {% for item in articles %}
       <li>
         <a href="/articles/{{ item.slug }}">{{ item.title }}</a>
+        {% if item.excerpt %}<p>{{ item.excerpt }}</p>{% endif %}
         <time datetime="{{ item.day }}">{{ item.date_label }}</time>
       </li>
       {% endfor %}
