@@ -84,6 +84,8 @@ The Rust CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `
 
 ## Database and server settings
 
+See the [deployment guide](docs/deployment.md) for systemd, Nginx, and Caddy examples.
+
 Every command opens one SQLite database, and `serve` also binds one TCP address. Both settings can be set per invocation, so several isolated instances can run from the same checkout.
 
 ### Flags and defaults
