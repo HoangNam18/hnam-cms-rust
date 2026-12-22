@@ -53,6 +53,7 @@ export default function App() {
   const [page, setPage] = useState(1)
   const [schedule, setSchedule] = useState<PublicationSchedule | null>(null)
   const [runAt, setRunAt] = useState('')
+  const [copySlug, setCopySlug] = useState('')
   const [slug, setSlug] = useState('')
   const [title, setTitle] = useState('')
   const [editing, setEditing] = useState(false)
@@ -60,6 +61,12 @@ export default function App() {
   const [conflict, setConflict] = useState(false)
   const [history, setHistory] = useState<History>()
   const writer = useRef<WriterHandle>(null)
+  const titleInput = useRef<HTMLTextAreaElement>(null)
+  const focusTitle = useRef(false)
+  const alert = useRef<HTMLDivElement>(null)
+  const previewButton = useRef<HTMLButtonElement>(null)
+  const previewInvoker = useRef<HTMLElement | null>(null)
+  const [returnFromPreview, setReturnFromPreview] = useState(false)
   const [editorKey, setEditorKey] = useState(0)
   const draft = history && draftFor(history)
   const [comparing, setComparing] = useState(false)
@@ -81,7 +88,7 @@ export default function App() {
   const discard = () =>
     !dirty || confirm(t('Bỏ các thay đổi chưa lưu?', 'Discard unsaved changes?'))
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!dirty) return
     const beforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
@@ -103,9 +110,38 @@ export default function App() {
     if (reviewed && preview.current && !preview.current.open) preview.current.showModal()
   }, [reviewed])
 
+  useLayoutEffect(() => {
+    if (!busy && editing && focusTitle.current) {
+      focusTitle.current = false
+      titleInput.current?.focus()
+    }
+  }, [busy, editing])
+
+  useLayoutEffect(() => {
+    if (!busy && error && !reviewed) alert.current?.focus()
+  }, [busy, error, reviewed])
+
+  useLayoutEffect(() => {
+    if (busy || reviewed || !returnFromPreview) return
+    if (!error) {
+      const target = previewInvoker.current
+      if (target?.isConnected && !target.matches(':disabled')) target.focus()
+      else previewButton.current?.focus()
+    }
+    previewInvoker.current = null
+    setReturnFromPreview(false)
+  }, [busy, error, reviewed, returnFromPreview])
+
+  function startReview(revision?: Revision) {
+    previewInvoker.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement : null
+    return run(() => review(revision))
+  }
+
   function clearPreview() {
     setReviewed(undefined)
     setRunAt('')
+    setCopySlug('')
   }
   function closePreview() {
     preview.current?.close()
@@ -158,6 +194,8 @@ export default function App() {
         )
       }
       if (res.status === 409) {
+        if (path.endsWith('/duplicate'))
+          throw Error(t('Đường dẫn đã được dùng.', 'This slug is already taken.'))
         setConflict(!!history)
         closePreview()
         throw Error(
@@ -247,6 +285,7 @@ export default function App() {
     clearArticle()
     setError('')
     setMessage('')
+    focusTitle.current = true
     setEditing(true)
   }
   function openArticle(key: string) {
@@ -254,6 +293,7 @@ export default function App() {
     run(async () => {
       const data = await request<History>(articleURL(key))
       setSlug(key)
+      if (!editing) focusTitle.current = true
       showDraft(data)
       await loadSchedule(key)
     })
@@ -302,11 +342,15 @@ export default function App() {
         version: history.lock_version,
       })
     else await request('/articles', 'POST', { ...payload, slug: key })
-    const data = await reloadSaved(key, expected)
+    setSlug(key)
+    setDirty(false)
+    const data = await reloadSaved(key, expected, true)
     setMessage(t('Đã lưu nháp', 'Draft saved'))
     return { key, data }
   }
-  async function reloadSaved(key: string, expected: number) {
+  async function reloadSaved(key: string, expected: number, draftWasSaved = false) {
+    // Disable another save until the current version is known.
+    if (draftWasSaved) setConflict(true)
     const data = await request<History>(articleURL(key))
     showDraft(data)
     await loadSchedule(key)
@@ -321,6 +365,21 @@ export default function App() {
     }
     return data
   }
+  function duplicate() {
+    if (!selected || dirty || !copySlug) return
+    const revision = selected.id
+    const target = copySlug
+    run(async () => {
+      await request(articleURL(slug) + '/duplicate', 'POST', { slug: target, revision })
+      closePreview()
+      const data = await request<History>(articleURL(target))
+      setSlug(target)
+      showDraft(data)
+      await loadSchedule(target)
+      setMessage(t('Đã tạo bản nháp mới', 'Draft copy created'))
+    })
+  }
+
   function restore() {
     if (!selected || !history || selected.id === draft?.id || dirty || conflict) return
     const version = history.lock_version
@@ -451,7 +510,7 @@ export default function App() {
                 <small>{user.role}</small>
               </div>
             </div>
-            <button title={t('Đăng xuất', 'Sign out')} disabled={busy} onClick={logout}>
+            <button aria-label={t('Đăng xuất', 'Sign out')} title={t('Đăng xuất', 'Sign out')} disabled={busy} onClick={logout}>
               <LogOut />
             </button>
           </>
@@ -477,7 +536,7 @@ export default function App() {
             </div>
           ) : null}
           {error && !reviewed ? (
-            <div role="alert" className="row">
+            <div ref={alert} role="alert" tabIndex={-1} className="row">
               {error}
               {conflict ? (
                 <button className="normal" onClick={() => openArticle(slug)}>
@@ -507,19 +566,16 @@ export default function App() {
                   <ArrowLeft />
                   {t('Bài viết', 'Articles')}
                 </button>
-                {message ? (
-                  <span className="notice" role="status">
-                    <Check />
-                    {message}
-                  </span>
-                ) : dirty ? (
-                  <small>{t('Chưa lưu', 'Unsaved')}</small>
-                ) : null}
+                <span className="notice" role="status" aria-atomic="true">
+                  {message && <><Check aria-hidden="true" />{message}</>}
+                </span>
+                {!message && dirty && <small>{t('Chưa lưu', 'Unsaved')}</small>}
                 <span className="spacer" />
                 <button
+                  ref={previewButton}
                   className="normal"
                   disabled={busy || conflict}
-                  onClick={() => run(() => review())}
+                  onClick={() => startReview()}
                 >
                   <Eye />
                   {dirty || !history
@@ -537,7 +593,7 @@ export default function App() {
                   <button
                     className="primary"
                     disabled={busy || conflict}
-                    onClick={() => run(() => review())}
+                    onClick={() => startReview()}
                   >
                     <Send />
                     {t('Xuất bản', 'Publish')}
@@ -547,6 +603,7 @@ export default function App() {
               <div className="studio">
                 <fieldset className="sheet paper" disabled={busy}>
                   <textarea
+                    ref={titleInput}
                     value={title}
                     onChange={(event) => {
                       setTitle(event.currentTarget.value)
@@ -659,7 +716,7 @@ export default function App() {
                           <button
                             key={rev.id}
                             disabled={busy}
-                            onClick={() => run(() => review(rev))}
+                            onClick={() => startReview(rev)}
                           >
                             <Clock3 />
                             <span>
@@ -713,7 +770,10 @@ export default function App() {
                 ref={preview}
                 className="preview"
                 aria-labelledby="preview-title"
-                onClose={clearPreview}
+                onClose={() => {
+                  clearPreview()
+                  setReturnFromPreview(true)
+                }}
               >
                 <div className="row">
                   <h2 id="preview-title">
@@ -731,7 +791,7 @@ export default function App() {
                       {t('Xác nhận xuất bản', 'Confirm publication')}
                     </button>
                   ) : null}
-                  <button title={t('Đóng', 'Close')} onClick={() => preview.current?.close()}>
+                  <button aria-label={t('Đóng', 'Close')} title={t('Đóng', 'Close')} onClick={() => preview.current?.close()}>
                     <X />
                   </button>
                 </div>
@@ -751,7 +811,19 @@ export default function App() {
                 ) : null}
                 {error ? <p role="alert">{error}</p> : null}
                 {html ? (
-                  <iframe sandbox="" title={t('Bản xem trước', 'Draft preview')} srcDoc={html} />
+                  <iframe sandbox="" aria-label={t('Bản xem trước', 'Draft preview')} title={t('Bản xem trước', 'Draft preview')} srcDoc={html} />
+                ) : null}
+                {selected && !dirty ? (
+                  <form className="row" onSubmit={(event) => { event.preventDefault(); duplicate() }}>
+                    <label>
+                      {t('Đường dẫn bản sao', 'Copy slug')}{' '}
+                      <input required maxLength={120} pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                        value={copySlug} onChange={(event) => setCopySlug(event.currentTarget.value)} />
+                    </label>
+                    <button type="submit" className="normal" disabled={busy || !copySlug}>
+                      {t('Nhân bản thành nháp', 'Duplicate as draft')}
+                    </button>
+                  </form>
                 ) : null}
                 {selected && draft && selected.id !== draft.id ? (
                   <div className="restore row">

@@ -395,6 +395,10 @@ h2 {
   margin-bottom: 22px;
   flex-wrap: wrap;
 }
+.notice:empty {
+  position: absolute;
+}
+
 .notice {
   color: var(--pine);
   font-size: 14px;
