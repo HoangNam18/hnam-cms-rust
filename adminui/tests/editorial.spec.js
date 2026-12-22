@@ -1406,3 +1406,68 @@ test('sign-ins from a shared address retain only failed attempts', async ({ requ
     await stop()
   }
 })
+
+test('public pages honor dark, more contrast, and forced colors', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  try {
+    await login(page, url, 'publisher')
+    const article = url + '/api/v1/articles/appearance'
+    const headers = { Origin: url }
+    const draft = await page.request.post(url + '/api/v1/articles', {
+      headers,
+      data: { slug: 'appearance', title: 'Appearance', body: 'Article text' },
+    })
+    expect(draft.status()).toBe(201)
+    const record = await (await page.request.get(article)).json()
+    expect((await page.request.post(article + '/publish', {
+      headers,
+      data: { revision: record.draft_revision_id, version: record.lock_version },
+    })).status()).toBe(204)
+
+    const colors = () => page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement)
+      const link = getComputedStyle(document.querySelector('main a[href="/articles/appearance"]'))
+      const time = getComputedStyle(document.querySelector('time'))
+      return { background: root.backgroundColor, foreground: root.color, link: link.color, time: time.color }
+    })
+    const luminance = (color) => {
+      const [r, g, b] = color.match(/\d+/g).slice(0, 3).map((component) => {
+        const channel = Number(component) / 255
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const contrastRatio = (first, second) => {
+      const a = luminance(first)
+      const b = luminance(second)
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.goto(url)
+    const light = await colors()
+    expect(light.background).toBe('rgb(248, 247, 242)')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    const dark = await colors()
+    expect(luminance(dark.background)).toBeLessThan(luminance(light.background))
+    for (const foreground of [dark.foreground, dark.link, dark.time]) {
+      expect(contrastRatio(foreground, dark.background)).toBeGreaterThanOrEqual(4.5)
+    }
+    await page.emulateMedia({ contrast: 'more' })
+    const highContrast = await colors()
+    expect(highContrast.time).toBe(highContrast.foreground)
+    expect(contrastRatio(highContrast.link, highContrast.background)).toBeGreaterThanOrEqual(4.5)
+
+    await page.emulateMedia({ forcedColors: 'active', contrast: 'no-preference' })
+    const link = page.locator('main a[href="/articles/appearance"]')
+    await link.focus()
+    await expect(link).toBeFocused()
+    const focus = await link.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return { width: parseFloat(style.outlineWidth), style: style.outlineStyle }
+    })
+    expect(focus.width).toBeGreaterThanOrEqual(3)
+    expect(focus.style).toBe('solid')
+  } finally {
+    await stop()
+  }
+})
