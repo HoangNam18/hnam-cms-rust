@@ -1,5 +1,7 @@
 # Editorial API
 
+See the [OpenAPI 3.1 contract](openapi.yaml) for request and response schemas.
+
 Provision users locally with `user create -username USER -role ROLE` and a UTF-8 password on stdin. The accepted roles are `editor`, `publisher`, and `administrator`. Use a non-echoing terminal prompt or a protected secret input. For example, in Bash:
 
 ```sh
