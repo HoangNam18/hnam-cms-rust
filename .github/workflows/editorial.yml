@@ -43,5 +43,11 @@ jobs:
         env:
           CMS_BIN: ../target/debug/hnam-cms-rust
         run: npm test
+      - name: Verify public publishing and draft isolation
+        run: python3 tests/acceptance.py --rust ./target/debug/hnam-cms-rust --work-dir "$RUNNER_TEMP"
       - name: Exercise scheduled publication and the SQLite worker
         run: python3 tests/scheduled_publication.py --producer ./target/debug/hnam-cms-rust --consumer ./target/debug/hnam-cms-rust --work-dir "$RUNNER_TEMP"
+      - name: Verify deterministic content export
+        env:
+          CMS_TEST_BIN: ./target/debug/hnam-cms-rust
+        run: python3 -m unittest discover -s tests -p test_export_json.py

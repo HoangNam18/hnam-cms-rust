@@ -93,7 +93,7 @@ def request(port, path, status, cache, method="GET"):
         body = response.read().decode("utf-8")
         check(response.status == status, f"{method} {path} returned {response.status}, expected {status}")
         check(response.getheader("Cache-Control") == cache, f"{method} {path} cache policy differs")
-        if status == 200:
+        if status in (200, 404):
             check(response.getheader("Content-Type") == "text/html; charset=utf-8", f"{method} {path} content type differs")
             check(response.getheader("X-Content-Type-Options") == "nosniff", f"{method} {path} lacks nosniff")
         return body
@@ -138,7 +138,11 @@ def check_private(port, slug, title):
     check(title not in index and f"/articles/{slug}" not in index, "draft appeared in the public list")
     detail = request(port, f"/articles/{slug}", 404, "no-store")
     check(title not in detail, "draft text appeared in the public 404")
-    request(port, f"/articles/{slug}", 404, "no-store", method="HEAD")
+    check(detail == request(port, "/articles/never-created", 404, "no-store"),
+          "missing and unpublished articles must return the same HTML")
+    check('<main>' in detail and '<a href="/">' in detail, "404 page needs a landmark and index link")
+    check(not request(port, f"/articles/{slug}", 404, "no-store", method="HEAD"),
+          "HEAD on an unpublished article returned a body")
 
 
 def record(database, slug):
