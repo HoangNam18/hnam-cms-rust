@@ -69,7 +69,7 @@ export default function Comparison({
           <Columns2 />
           {t('So sánh phiên bản', 'Compare revisions')}
         </h2>
-        <button title={t('Đóng', 'Close')} onClick={() => modal.current?.close()}>
+        <button aria-label={t('Đóng', 'Close')} title={t('Đóng', 'Close')} onClick={() => modal.current?.close()}>
           <X />
         </button>
       </header>
@@ -85,7 +85,7 @@ export default function Comparison({
           </select>
           <small>{date(version(older).created_at)}</small>
         </label>
-        <button className="normal" title={t('Đảo thứ tự', 'Swap revisions')} onClick={swap}>
+        <button className="normal" aria-label={t('Đảo thứ tự', 'Swap revisions')} title={t('Đảo thứ tự', 'Swap revisions')} onClick={swap}>
           <ArrowLeftRight />
         </button>
         <label>
@@ -156,7 +156,8 @@ export default function Comparison({
                         <p>
                           {change[side].block.runs.map((run, index) => (
                             <span key={index} className={run.bold ? 'bold' : undefined}>
-                              {run.text}
+                              {run.italic ? <em>{run.code ? <code>{run.text}</code> : run.text}</em>
+                                : run.code ? <code>{run.text}</code> : run.text}
                               {run.href ? <span className="link-text"> ({run.href})</span> : null}
                             </span>
                           ))}

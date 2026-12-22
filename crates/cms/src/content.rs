@@ -9,6 +9,7 @@ mod archive;
 pub use archive::list_published_between;
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
+const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct ArticleSummary {
@@ -23,12 +24,35 @@ pub struct Article {
     pub blocks: Option<String>,
 }
 
+mod export;
+pub use export::export_json;
+pub(crate) mod database;
+pub(crate) mod import;
+pub(crate) mod locales;
+
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
     let path = std::path::absolute(path).context("resolve SQLite path")?;
     let connection = Connection::open_with_flags(path, flags).context("open SQLite database")?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     Ok(connection)
+}
+
+pub(crate) fn checkpoint_after_shutdown(path: &Path) -> Result<()> {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::ZERO)?;
+    // Read the journal mode to initialize the pager on this new connection.
+    let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode != "wal" {
+        return Ok(());
+    }
+    let busy: i32 = db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    ensure!(busy == 0, "database is busy; WAL retained");
+    Ok(())
+}
+
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
+    open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
 pub fn open_for_write(path: &Path) -> Result<Connection> {
@@ -38,7 +62,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
     let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current == 6 {
+    if current == SCHEMA_VERSION {
         return Ok(connection);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -55,7 +79,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3..=6 => (),
+        3..=SCHEMA_VERSION => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     if version < 4 {
