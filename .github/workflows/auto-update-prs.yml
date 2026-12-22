@@ -178,7 +178,19 @@ jobs:
                   continue;
                 }
 
-                if (state === 'behind') {
+                // Branch protection can report "blocked" even when commits are missing.
+                const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+                  owner,
+                  repo,
+                  basehead: `${baseBranch}...${headSha}`,
+                  per_page: 1,
+                });
+                const behind = comparison.behind_by;
+                if (!Number.isSafeInteger(behind) || behind < 0) {
+                  throw new Error('Invalid behind_by in commit comparison');
+                }
+
+                if (behind > 0) {
                   if (fork) {
                     core.info(`PR #${num}: skipped update (fork branch behind ${baseBranch})`);
                     skipped.push(`#${num} (fork behind)`);
@@ -186,7 +198,7 @@ jobs:
                   }
 
                   if (dryRun) {
-                    core.info(`[dry-run] PR #${num}: would update branch from ${baseBranch} (expected_head_sha=${headSha.slice(0, 7)})`);
+                    core.info(`[dry-run] PR #${num}: would update branch from ${baseBranch} (behind_by=${behind}, expected_head_sha=${headSha.slice(0, 7)})`);
                     updated.push(`#${num} (dry-run)`);
                     continue;
                   }
