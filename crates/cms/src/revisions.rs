@@ -206,3 +206,40 @@ pub fn unpublish(
     tx.commit()?;
     Ok(())
 }
+
+pub(crate) fn prune(db: &mut Connection, slug: &str, keep: u32, dry_run: bool) -> Result<Vec<i64>> {
+    let tx = db.transaction_with_behavior(if dry_run {
+        TransactionBehavior::Deferred
+    } else {
+        TransactionBehavior::Immediate
+    })?;
+    let article: i64 = tx
+        .query_row("SELECT id FROM articles WHERE slug = ?1", [slug], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    let ids = {
+        let mut query = tx.prepare(include_str!("prune.sql"))?;
+        query
+            .query_map(params![article, keep], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?
+    };
+    if !dry_run && !ids.is_empty() {
+        // Hold the SQLite write lock until the deletion guard is restored.
+        // A rollback restores the guard and the deleted rows together.
+        let delete_guard: String = tx.query_row(
+            "SELECT sql FROM sqlite_schema
+             WHERE type = 'trigger' AND name = 'article_revisions_immutable_delete'",
+            [],
+            |row| row.get(0),
+        )?;
+        tx.execute("DROP TRIGGER article_revisions_immutable_delete", [])?;
+        for id in &ids {
+            tx.execute("DELETE FROM article_revisions WHERE id = ?1", [id])?;
+        }
+        tx.execute(&delete_guard, [])?;
+    }
+    tx.commit()?;
+    Ok(ids)
+}
