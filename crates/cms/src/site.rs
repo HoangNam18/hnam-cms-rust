@@ -23,7 +23,7 @@ use crate::{
 const PAGE: &str = "page.html";
 
 struct Site {
-    db: PathBuf,
+    articles: Arc<dyn crate::storage::ArticleReader>,
     templates: Environment<'static>,
     origin: Option<String>,
 }
@@ -154,7 +154,7 @@ pub async fn serve(
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .route("/feed.atom", get(atom::atom))
         .with_state(Arc::new(Site {
-            db: db.clone(),
+            articles: Arc::new(content::SqliteReader(db.clone())),
             templates,
             origin: canonical_origin,
         }));
@@ -220,9 +220,10 @@ pub(crate) async fn shutdown() {
 }
 
 async fn index(State(site): State<Arc<Site>>) -> Response {
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        content::list_published_index(&db)?
+        articles
+            .list_published_index()?
             .into_iter()
             .map(|(article, excerpt)| {
                 let mut summary = Summary::try_from(article)?;
@@ -240,8 +241,8 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => match (
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
@@ -278,9 +279,9 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
         )
             .into_response();
     };
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        let articles = content::list_published(&db)?;
+        let articles = articles.list_published()?;
         crate::sitemap::render(&origin, &articles)
     })
     .await
@@ -300,8 +301,8 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::list_published(&db)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.list_published()).await {
         Ok(Ok(articles)) => {
             let articles: Vec<ApiSummary> = articles.into_iter().map(ApiSummary::from).collect();
             ([(header::CACHE_CONTROL, "no-cache")], Json(articles)).into_response()
@@ -312,8 +313,8 @@ async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => (
             [(header::CACHE_CONTROL, "no-cache")],
             Json(ApiArticle::from(article)),
