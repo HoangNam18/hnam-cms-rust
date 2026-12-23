@@ -29,3 +29,6 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           rustup toolchain install "$version" --profile minimal
           cargo "+$version" build --workspace --locked
+          cd benchmarks/queries
+          cargo "+$version" build --locked
+          python3 run.py target/debug/query-comparison --rows 200 --samples 2
