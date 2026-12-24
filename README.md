@@ -44,6 +44,8 @@ To check the native setup, run the test suite from the repository root:
 cargo test --workspace --locked
 ```
 
+SQLite is the default storage adapter. To select it explicitly, pass `--db-driver sqlite` before the subcommand. Use `--db` for the file path. Other driver names are rejected before opening a database.
+
 ## Quick start
 
 With the prerequisites above installed, run these commands from the repository root:

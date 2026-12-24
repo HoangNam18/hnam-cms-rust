@@ -1,3 +1,4 @@
+use crate::storage::{RevisionWriter, TransactionManager};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
@@ -56,7 +57,7 @@ pub fn append_revision(
 }
 
 pub fn save_draft(
-    connection: &mut Connection,
+    connection: &mut impl TransactionManager,
     slug: &str,
     title: &str,
     body: &str,
@@ -64,19 +65,41 @@ pub fn save_draft(
     meta: Metadata,
 ) -> Result<()> {
     let title = validate_text(title, body)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (article, version): (i64, i64) = transaction
-        .query_row(
-            "SELECT id, lock_version FROM articles WHERE slug = ?1",
-            [slug],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .ok_or(ClientError::NotFound)?;
-    ensure!(version == expected, ClientError::Conflict);
-    append_revision(&transaction, article, title, body, true, &meta)?;
-    transaction.commit()?;
-    Ok(())
+    connection.with_revision_tx(|writer| writer.append_draft(slug, title, body, expected, &meta))
+}
+
+impl TransactionManager for Connection {
+    fn with_revision_tx(
+        &mut self,
+        write: impl FnOnce(&dyn RevisionWriter) -> Result<()>,
+    ) -> Result<()> {
+        let tx = self.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl RevisionWriter for Transaction<'_> {
+    fn append_draft(
+        &self,
+        slug: &str,
+        title: &str,
+        body: &str,
+        expected: i64,
+        meta: &Metadata,
+    ) -> Result<()> {
+        let (article, version): (i64, i64) = self
+            .query_row(
+                "SELECT id, lock_version FROM articles WHERE slug = ?1",
+                [slug],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(ClientError::NotFound)?;
+        ensure!(version == expected, ClientError::Conflict);
+        append_revision(self, article, title, body, true, meta)
+    }
 }
 
 pub fn history(connection: &Connection, slug: &str) -> Result<History> {
@@ -246,4 +269,33 @@ pub(crate) fn prune(db: &mut Connection, slug: &str, keep: u32, dry_run: bool) -
     }
     tx.commit()?;
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revision_transaction_rolls_back_after_append() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = crate::content::open_for_write(&tmp.path().join("cms.db"))?;
+        crate::content::create_draft(&mut db, "sample", "Initial", "Body", Metadata::default())?;
+        let before = history(&db, "sample")?;
+        let result = db.with_revision_tx(|writer| {
+            writer.append_draft(
+                "sample",
+                "Changed",
+                "Updated",
+                before.lock_version,
+                &Metadata::default(),
+            )?;
+            anyhow::bail!("abort after append")
+        });
+        assert_eq!(result.unwrap_err().to_string(), "abort after append");
+        let after = history(&db, "sample")?;
+        assert_eq!(after.lock_version, before.lock_version);
+        assert_eq!(after.draft_revision_id, before.draft_revision_id);
+        assert_eq!(after.revisions.len(), 1);
+        Ok(())
+    }
 }
