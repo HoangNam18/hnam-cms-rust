@@ -161,6 +161,10 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
 pub struct SqliteReader(pub std::path::PathBuf);
 
 impl crate::storage::ArticleReader for SqliteReader {
+    fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>> {
+        list_published_between(&self.0, start, end)
+    }
+
     fn list_published(&self) -> Result<Vec<ArticleSummary>> {
         list_published(&self.0)
     }

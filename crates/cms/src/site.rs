@@ -423,9 +423,10 @@ async fn archive(site: Arc<Site>, year: String, month: Option<String>) -> Respon
     let Some((lo, hi, period)) = archive_bounds(&year, month.as_deref()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        content::list_published_between(&db, lo, hi)?
+        articles
+            .list_published_between(lo, hi)?
             .into_iter()
             .map(Summary::try_from)
             .collect::<Result<Vec<_>>>()
