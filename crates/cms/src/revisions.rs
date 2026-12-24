@@ -1,3 +1,4 @@
+use crate::storage::{RevisionWriter, TransactionManager};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
@@ -54,7 +55,7 @@ pub fn append_revision(
 }
 
 pub fn save_draft(
-    connection: &mut Connection,
+    connection: &mut impl TransactionManager,
     slug: &str,
     title: &str,
     body: &str,
@@ -62,19 +63,41 @@ pub fn save_draft(
     meta: Metadata,
 ) -> Result<()> {
     let title = validate_text(title, body)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (article, version): (i64, i64) = transaction
-        .query_row(
-            "SELECT id, lock_version FROM articles WHERE slug = ?1",
-            [slug],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .ok_or(ClientError::NotFound)?;
-    ensure!(version == expected, ClientError::Conflict);
-    append_revision(&transaction, article, title, body, true, &meta)?;
-    transaction.commit()?;
-    Ok(())
+    connection.with_revision_tx(|writer| writer.append_draft(slug, title, body, expected, &meta))
+}
+
+impl TransactionManager for Connection {
+    fn with_revision_tx(
+        &mut self,
+        write: impl FnOnce(&dyn RevisionWriter) -> Result<()>,
+    ) -> Result<()> {
+        let tx = self.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl RevisionWriter for Transaction<'_> {
+    fn append_draft(
+        &self,
+        slug: &str,
+        title: &str,
+        body: &str,
+        expected: i64,
+        meta: &Metadata,
+    ) -> Result<()> {
+        let (article, version): (i64, i64) = self
+            .query_row(
+                "SELECT id, lock_version FROM articles WHERE slug = ?1",
+                [slug],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(ClientError::NotFound)?;
+        ensure!(version == expected, ClientError::Conflict);
+        append_revision(self, article, title, body, true, meta)
+    }
 }
 
 pub fn history(connection: &Connection, slug: &str) -> Result<History> {
@@ -122,7 +145,20 @@ pub fn publish(
     } else {
         None
     };
-    let (article, draft, published, version): (i64, i64, Option<i64>, i64) = transaction.query_row(
+    let article = publish_in_transaction(&transaction, slug, target, actor, now()?)?;
+    crate::schedules::cancel_active(&transaction, article)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+pub(crate) fn publish_in_transaction(
+    tx: &Transaction<'_>,
+    slug: &str,
+    target: Option<(i64, i64)>,
+    actor: Option<i64>,
+    time: i64,
+) -> Result<i64> {
+    let (article, draft, published, version): (i64, i64, Option<i64>, i64) = tx.query_row(
         "SELECT id, draft_revision_id, published_revision_id, lock_version FROM articles WHERE slug = ?1",
         [slug],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -132,19 +168,17 @@ pub fn publish(
         ClientError::Conflict
     );
     if published == Some(draft) {
-        return Ok(());
+        return Ok(article);
     }
-    let time = now()?;
-    transaction.execute(
+    tx.execute(
         "UPDATE articles SET published_revision_id = ?1, published_at = ?2 WHERE id = ?3",
         params![draft, time, article],
     )?;
-    transaction.execute(
+    tx.execute(
         "INSERT INTO publication_events (article_id, revision_id, published_at, actor_id) VALUES (?1, ?2, ?3, ?4)",
         params![article, draft, time, actor],
     )?;
-    transaction.commit()?;
-    Ok(())
+    Ok(article)
 }
 
 /// Remove only the reviewed public revision and retain any newer draft.
@@ -191,6 +225,73 @@ pub fn unpublish(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![article, revision, version, user.id, now()?],
     )?;
+    crate::schedules::cancel_active(&tx, article)?;
     tx.commit()?;
     Ok(())
+}
+
+pub(crate) fn prune(db: &mut Connection, slug: &str, keep: u32, dry_run: bool) -> Result<Vec<i64>> {
+    let tx = db.transaction_with_behavior(if dry_run {
+        TransactionBehavior::Deferred
+    } else {
+        TransactionBehavior::Immediate
+    })?;
+    let article: i64 = tx
+        .query_row("SELECT id FROM articles WHERE slug = ?1", [slug], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    let ids = {
+        let mut query = tx.prepare(include_str!("prune.sql"))?;
+        query
+            .query_map(params![article, keep], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?
+    };
+    if !dry_run && !ids.is_empty() {
+        // Hold the SQLite write lock until the deletion guard is restored.
+        // A rollback restores the guard and the deleted rows together.
+        let delete_guard: String = tx.query_row(
+            "SELECT sql FROM sqlite_schema
+             WHERE type = 'trigger' AND name = 'article_revisions_immutable_delete'",
+            [],
+            |row| row.get(0),
+        )?;
+        tx.execute("DROP TRIGGER article_revisions_immutable_delete", [])?;
+        for id in &ids {
+            tx.execute("DELETE FROM article_revisions WHERE id = ?1", [id])?;
+        }
+        tx.execute(&delete_guard, [])?;
+    }
+    tx.commit()?;
+    Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revision_transaction_rolls_back_after_append() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = crate::content::open_for_write(&tmp.path().join("cms.db"))?;
+        crate::content::create_draft(&mut db, "sample", "Initial", "Body", Metadata::default())?;
+        let before = history(&db, "sample")?;
+        let result = db.with_revision_tx(|writer| {
+            writer.append_draft(
+                "sample",
+                "Changed",
+                "Updated",
+                before.lock_version,
+                &Metadata::default(),
+            )?;
+            anyhow::bail!("abort after append")
+        });
+        assert_eq!(result.unwrap_err().to_string(), "abort after append");
+        let after = history(&db, "sample")?;
+        assert_eq!(after.lock_version, before.lock_version);
+        assert_eq!(after.draft_revision_id, before.draft_revision_id);
+        assert_eq!(after.revisions.len(), 1);
+        Ok(())
+    }
 }

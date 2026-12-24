@@ -44,6 +44,8 @@ To check the native setup, run the test suite from the repository root:
 cargo test --workspace --locked
 ```
 
+SQLite is the default storage adapter. To select it explicitly, pass `--db-driver sqlite` before the subcommand. Use `--db` for the file path. Other driver names are rejected before opening a database.
+
 ## Quick start
 
 With the prerequisites above installed, run these commands from the repository root:
@@ -85,6 +87,8 @@ cargo run --locked -- --db /path/to/cms-copy.db publish --slug draft-slug
 The Rust CLI accepts the Go-style flags `-db`, `-slug`, `-title`, `-file`, and `-addr`. Both CLIs store the schema version in `PRAGMA user_version`. Version 1 databases are also the migration input for later releases, so use a copy when moving a database between tools or versions.
 
 ## Database and server settings
+
+See the [deployment guide](docs/deployment.md) for systemd, Nginx, and Caddy examples.
 
 Every command opens one SQLite database, and `serve` also binds one TCP address. Both settings can be set per invocation, so several isolated instances can run from the same checkout.
 
