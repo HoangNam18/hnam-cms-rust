@@ -186,6 +186,35 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
     })
 }
 
+pub struct SqliteReader(pub std::path::PathBuf);
+
+impl crate::storage::ArticleReader for SqliteReader {
+    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>> {
+        search_published(&self.0, term)
+    }
+    fn recent_published(&self) -> Result<Vec<ArticleSummary>> {
+        recent_published(&self.0)
+    }
+    fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>> {
+        list_published_between(&self.0, start, end)
+    }
+    fn list_published(&self) -> Result<Vec<ArticleSummary>> {
+        list_published(&self.0)
+    }
+
+    fn list_published_index(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<(ArticleSummary, String)>> {
+        list_published_index(&self.0, limit, offset)
+    }
+
+    fn get_published(&self, slug: &str) -> Result<Option<Article>> {
+        get_published(&self.0, slug)
+    }
+}
+
 pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = connection.prepare(

@@ -27,7 +27,7 @@ const PAGE: &str = "page.html";
 mod search;
 
 struct Site {
-    db: PathBuf,
+    articles: Arc<dyn crate::storage::ArticleReader>,
     templates: Environment<'static>,
     origin: Option<String>,
 }
@@ -168,7 +168,7 @@ pub async fn serve(
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .route("/feed.atom", get(atom::atom))
         .with_state(Arc::new(Site {
-            db: db.clone(),
+            articles: Arc::new(content::SqliteReader(db.clone())),
             templates,
             origin: canonical_origin,
         }));
@@ -280,9 +280,10 @@ async fn index(
             _ => return invalid(),
         },
     };
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        content::list_published_index(&db, PAGE_SIZE as i64 + 1, (number - 1) * PAGE_SIZE as i64)?
+        articles
+            .list_published_index(PAGE_SIZE as i64 + 1, (number - 1) * PAGE_SIZE as i64)?
             .into_iter()
             .map(|(article, excerpt)| {
                 let mut summary = Summary::try_from(article)?;
@@ -312,8 +313,8 @@ async fn index(
 }
 
 async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => match (
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
@@ -370,9 +371,9 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
         )
             .into_response();
     };
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        let articles = content::list_published(&db)?;
+        let articles = articles.list_published()?;
         crate::sitemap::render(&origin, &articles)
     })
     .await
@@ -392,8 +393,8 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::list_published(&db)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.list_published()).await {
         Ok(Ok(articles)) => {
             let articles: Vec<ApiSummary> = articles.into_iter().map(ApiSummary::from).collect();
             ([(header::CACHE_CONTROL, "no-cache")], Json(articles)).into_response()
@@ -404,8 +405,8 @@ async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => (
             [(header::CACHE_CONTROL, "no-cache")],
             Json(ApiArticle::from(article)),
@@ -532,9 +533,10 @@ async fn archive(site: Arc<Site>, year: String, month: Option<String>) -> Respon
     let Some((lo, hi, period)) = archive_bounds(&year, month.as_deref()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        content::list_published_between(&db, lo, hi)?
+        articles
+            .list_published_between(lo, hi)?
             .into_iter()
             .map(Summary::try_from)
             .collect::<Result<Vec<_>>>()
