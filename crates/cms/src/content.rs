@@ -169,6 +169,10 @@ impl crate::storage::ArticleReader for SqliteReader {
         list_published_index(&self.0)
     }
 
+    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>> {
+        search_published(&self.0, term)
+    }
+
     fn get_published(&self, slug: &str) -> Result<Option<Article>> {
         get_published(&self.0, slug)
     }
