@@ -5,15 +5,15 @@ use crate::{
 use anyhow::Result;
 
 pub trait ArticleReader: Send + Sync {
-    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>>;
-    fn recent_published(&self) -> Result<Vec<ArticleSummary>>;
     fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>>;
     fn list_published(&self) -> Result<Vec<ArticleSummary>>;
+    fn recent_published(&self) -> Result<Vec<ArticleSummary>>;
     fn list_published_index(
         &self,
         limit: i64,
         offset: i64,
     ) -> Result<Vec<(ArticleSummary, String)>>;
+    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>>;
     fn get_published(&self, slug: &str) -> Result<Option<Article>>;
 }
 
