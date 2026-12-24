@@ -20,6 +20,8 @@ use crate::{
 
 const PAGE: &str = "page.html";
 
+mod search;
+
 struct Site {
     articles: Arc<dyn crate::storage::ArticleReader>,
     templates: Environment<'static>,
@@ -111,11 +113,13 @@ pub async fn serve(
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
+    templates.add_template("search.html", include_str!("search.html"))?;
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
     templates.add_function("heading_outline", headings::outline);
     template_override::load(&mut templates, templates_dir)?;
     let app = Router::new()
+        .route("/search", get(search::search))
         .route("/admin", get(shell))
         .route("/admin/", get(shell))
         .route(

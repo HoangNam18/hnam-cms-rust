@@ -11,6 +11,7 @@ pub trait ArticleReader: Send + Sync {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<(ArticleSummary, String)>>;
+    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>>;
     fn get_published(&self, slug: &str) -> Result<Option<Article>>;
 }
 
