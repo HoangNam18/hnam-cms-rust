@@ -21,10 +21,14 @@ use crate::{
 const PAGE: &str = "page.html";
 
 struct Site {
-    db: PathBuf,
+    articles: Arc<dyn crate::storage::ArticleReader>,
     templates: Environment<'static>,
     origin: Option<String>,
 }
+
+pub(crate) mod metrics;
+pub(crate) mod static_export;
+mod template_override;
 
 #[derive(Serialize)]
 struct Summary {
@@ -32,6 +36,7 @@ struct Summary {
     title: String,
     day: String,
     date_label: String,
+    excerpt: String,
 }
 
 impl TryFrom<ArticleSummary> for Summary {
@@ -45,6 +50,7 @@ impl TryFrom<ArticleSummary> for Summary {
             title: article.title,
             day: date.format("%Y-%m-%d").to_string(),
             date_label: date.format("%d/%m/%Y").to_string(),
+            excerpt: String::new(),
         })
     }
 }
@@ -85,12 +91,21 @@ impl From<content::Article> for ApiArticle {
     }
 }
 
+mod headings;
+
 #[derive(Serialize)]
 struct ApiError {
     error: &'static str,
 }
 
-pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> {
+pub async fn serve(
+    db: PathBuf,
+    addr: &str,
+    origin: Option<&str>,
+    metrics_addr: Option<&str>,
+    templates_dir: Option<&std::path::Path>,
+) -> Result<()> {
+    let checkpoint_db = db.clone();
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
     let listener = TcpListener::bind(addr)
@@ -98,6 +113,8 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         .context("listen for HTTP requests")?;
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
+    templates.add_function("heading_outline", headings::outline);
+    template_override::load(&mut templates, templates_dir)?;
     let app = Router::new()
         .route("/admin", get(shell))
         .route("/admin/", get(shell))
@@ -134,22 +151,56 @@ pub async fn serve(db: PathBuf, addr: &str, origin: Option<&str>) -> Result<()> 
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .with_state(Arc::new(Site {
-            db: db.clone(),
+            articles: Arc::new(content::SqliteReader(db.clone())),
             templates,
             origin: canonical_origin,
         }));
     let app = app.merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
-    axum::serve(
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let (app, _metrics) = match metrics_addr {
+        Some(address) => (
+            app.layer(axum::middleware::from_fn(metrics::observe)),
+            Some(metrics::listen(address).await?),
+        ),
+        None => (app, None),
+    };
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
-    .await?;
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        let _ = stopping.send(());
+    });
+    let mut server = std::pin::pin!(std::future::IntoFuture::into_future(server));
+    let shutdown_timeout = std::time::Duration::from_secs(5);
+    let deadline = tokio::select! {
+        result = &mut server => {
+            // With no active connections the server can finish in the same
+            // poll that observes the shutdown signal.
+            result?;
+            tokio::time::Instant::now() + shutdown_timeout
+        }
+        _ = stopped => {
+            let deadline = tokio::time::Instant::now() + shutdown_timeout;
+            tokio::time::timeout_at(deadline, &mut server)
+                .await
+                .context("HTTP shutdown timed out")??;
+            deadline
+        }
+    };
+    let checkpoint = spawn_blocking(move || content::checkpoint_after_shutdown(&checkpoint_db));
+    match tokio::time::timeout_at(deadline, checkpoint).await {
+        Ok(Ok(Ok(()))) => (),
+        Ok(Ok(Err(error))) => eprintln!("SQLite shutdown checkpoint: {error}"),
+        Ok(Err(error)) => eprintln!("SQLite shutdown checkpoint: {error}"),
+        Err(_) => eprintln!("SQLite shutdown checkpoint: timed out"),
+    }
     Ok(())
 }
 
-async fn shutdown() {
+pub(crate) async fn shutdown() {
     #[cfg(unix)]
     {
         if let Ok(mut terminate) =
@@ -166,11 +217,16 @@ async fn shutdown() {
 }
 
 async fn index(State(site): State<Arc<Site>>) -> Response {
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        content::list_published(&db)?
+        articles
+            .list_published_index()?
             .into_iter()
-            .map(Summary::try_from)
+            .map(|(article, excerpt)| {
+                let mut summary = Summary::try_from(article)?;
+                summary.excerpt = excerpt;
+                Ok(summary)
+            })
             .collect::<Result<Vec<_>>>()
     })
     .await
@@ -182,8 +238,8 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => match (
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
@@ -200,7 +256,7 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
-            "404 page not found\n",
+            Html(include_str!("not-found.html")),
         )
             .into_response(),
         Ok(Err(error)) => server_error(error),
@@ -220,9 +276,9 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
         )
             .into_response();
     };
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        let articles = content::list_published(&db)?;
+        let articles = articles.list_published()?;
         crate::sitemap::render(&origin, &articles)
     })
     .await
@@ -242,8 +298,8 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::list_published(&db)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.list_published()).await {
         Ok(Ok(articles)) => {
             let articles: Vec<ApiSummary> = articles.into_iter().map(ApiSummary::from).collect();
             ([(header::CACHE_CONTROL, "no-cache")], Json(articles)).into_response()
@@ -254,8 +310,8 @@ async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => (
             [(header::CACHE_CONTROL, "no-cache")],
             Json(ApiArticle::from(article)),
@@ -290,7 +346,7 @@ fn api_server_error(error: impl std::fmt::Display) -> Response {
 }
 
 fn render(site: &Site, data: minijinja::Value) -> Response {
-    match site
+    let mut response = match site
         .templates
         .get_template(PAGE)
         .and_then(|page| page.render(data))
@@ -304,10 +360,20 @@ fn render(site: &Site, data: minijinja::Value) -> Response {
         )
             .into_response(),
         Err(error) => server_error(error),
+    };
+    if response.status().is_success() {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"));
+        response.headers_mut().insert(
+            header::REFERRER_POLICY,
+            header::HeaderValue::from_static("strict-origin-when-cross-origin"),
+        );
     }
+    response
 }
 
-fn server_error(error: impl std::fmt::Display) -> Response {
+fn server_error(error: impl Into<anyhow::Error>) -> Response {
+    let error = error.into();
+    metrics::sqlite_error(&error);
     eprintln!("serve page: {error}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -331,6 +397,7 @@ async fn shell() -> Response {
 
 pub fn preview(article: editorial::Preview) -> Response {
     let mut templates = Environment::new();
+    templates.add_function("heading_outline", headings::outline);
     let data = context! {title=>article.title,body=>article.body,blocks=>article.blocks,article=>true,preview=>true};
     match templates.add_template(PAGE,include_str!("page.html"))
       .and_then(|()| templates.get_template(PAGE)?.render(data)) {
