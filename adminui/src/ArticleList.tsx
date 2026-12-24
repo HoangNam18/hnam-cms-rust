@@ -58,7 +58,7 @@ export default function ArticleList({
             onChange={(event) => setQuery(event.currentTarget.value)}
             disabled={busy}
           />
-          <button disabled={busy} title={t('Tìm kiếm', 'Search')}>
+          <button disabled={busy} aria-label={t('Tìm kiếm', 'Search')} title={t('Tìm kiếm', 'Search')}>
             <Search />
           </button>
         </form>
