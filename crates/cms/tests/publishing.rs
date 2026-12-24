@@ -737,3 +737,377 @@ fn preserves_go_style_flag_values() {
         .unwrap();
     assert_eq!(title, "-slug");
 }
+
+#[test]
+fn links_translations_independently_and_resolves_only_published_counterparts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let vi_file = tmp.path().join("vi.txt");
+    let en_file = tmp.path().join("en.txt");
+    let fr_file = tmp.path().join("fr.txt");
+    fs::write(&vi_file, "Nội dung tiếng Việt riêng.").unwrap();
+    fs::write(&en_file, "Independent English body.").unwrap();
+    fs::write(&fr_file, "Secret French draft.").unwrap();
+    let vi_file = vi_file.to_str().unwrap();
+    let en_file = en_file.to_str().unwrap();
+    let fr_file = fr_file.to_str().unwrap();
+
+    let vi_draft = [
+        "draft",
+        "--slug",
+        "hello",
+        "--title",
+        "Xin chào",
+        "--file",
+        vi_file,
+        "--language",
+        "vi",
+        "--translation-id",
+        "hello",
+    ];
+    let en_draft = [
+        "draft",
+        "--slug",
+        "hello-en",
+        "--title",
+        "Published English",
+        "--file",
+        en_file,
+        "--language",
+        "en",
+        "--translation-id",
+        "hello",
+    ];
+    let fr_draft = [
+        "draft",
+        "--slug",
+        "hello-fr",
+        "--title",
+        "Secret French draft",
+        "--file",
+        fr_file,
+        "--language",
+        "fr",
+        "--translation-id",
+        "hello",
+    ];
+
+    success(cli(&db, &vi_draft));
+    success(cli(&db, &en_draft));
+    success(cli(&db, &fr_draft));
+    assert!(
+        !cli(
+            &db,
+            &[
+                "draft",
+                "--slug",
+                "hello-en-copy",
+                "--title",
+                "Copy",
+                "--file",
+                en_file,
+                "--language",
+                "en",
+                "--translation-id",
+                "hello",
+            ],
+        )
+        .status
+        .success()
+    );
+    let connection = Connection::open(&db).unwrap();
+    let groups: i64 = connection
+        .query_row(
+            "SELECT COUNT(DISTINCT translation_id) FROM articles",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(groups, 1);
+    let articles: i64 = connection
+        .query_row("SELECT COUNT(*) FROM articles", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(articles, 3);
+    drop(connection);
+
+    let (server, address) = Server::start(&db);
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "en"])
+            .status
+            .success()
+    );
+    let (headers, page) = get(&address, "/articles/hello-en");
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(!page.contains("Independent English body."));
+
+    success(cli(&db, &["publish", "--slug", "hello-en"]));
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "en"])
+            .status
+            .success()
+    );
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "fr"])
+            .status
+            .success()
+    );
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "vi"])
+            .status
+            .success()
+    );
+    let (headers, page) = get(&address, "/articles/hello/translations/en");
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(!page.contains("Independent English body."));
+    let (headers, page) = get(&address, "/articles/hello-en/translations/fr");
+    assert!(headers.starts_with("http/1.1 404"));
+    assert!(!page.contains("Secret French draft"));
+    let (_, page) = get(&address, "/articles/hello-en");
+    assert!(!page.contains("hello-fr"));
+    assert!(!page.contains("Secret French draft"));
+    let (headers, _) = get(&address, "/articles/hello");
+    assert!(headers.starts_with("http/1.1 404"));
+
+    success(cli(&db, &["publish", "--slug", "hello"]));
+    let output = cli(&db, &["counterpart", "--slug", "hello", "--language", "en"]);
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/hello-en"));
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "hello", "--language", "fr"])
+            .status
+            .success()
+    );
+    let (headers, page) = get(&address, "/articles/hello/translations/en");
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(page.contains("Independent English body."));
+    assert!(!page.contains("Nội dung tiếng Việt riêng."));
+    assert!(!page.contains("Secret French draft"));
+    assert!(!page.contains("hello-fr"));
+    let output = cli(
+        &db,
+        &["counterpart", "--slug", "hello-en", "--language", "vi"],
+    );
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/hello"));
+    let (_, page) = get(&address, "/articles/hello-en");
+    assert!(page.contains("href=\"/articles/hello\""));
+    assert!(page.contains("hreflang=\"vi\""));
+    assert!(!page.contains("hello-fr"));
+    assert!(!page.contains("Secret French draft"));
+
+    let connection = Connection::open(&db).unwrap();
+    let independently_published: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE translation_id = 'hello' AND published_revision_id IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(independently_published, 2);
+    let contents_are_independent: i64 = connection
+        .query_row(
+            "SELECT COUNT(DISTINCT r.body)
+             FROM articles a JOIN article_revisions r ON r.id = a.draft_revision_id
+             WHERE a.translation_id = 'hello'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(contents_are_independent, 3);
+    drop(server);
+}
+
+#[test]
+fn migrates_v1_database_with_multiple_unrelated_drafts_and_an_unpublished_translation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE articles (
+                     id INTEGER PRIMARY KEY,
+                     slug TEXT UNIQUE NOT NULL,
+                     title TEXT NOT NULL,
+                     body TEXT NOT NULL,
+                     published_at INTEGER
+                 );
+                 CREATE INDEX articles_published ON articles (published_at DESC, slug)
+                 WHERE published_at IS NOT NULL;
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO articles (slug, title, body, published_at) VALUES
+                 ('alpha', 'Alpha', 'Alpha body', 1700000000),
+                 ('beta', 'Beta', 'Beta draft body', NULL),
+                 ('gamma', 'Gamma', 'Gamma draft body', NULL)",
+                [],
+            )
+            .unwrap();
+    }
+
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "Delta body").unwrap();
+    let file = file.to_str().unwrap();
+    for slug in ["delta", "epsilon", "zeta"] {
+        success(cli(
+            &db,
+            &["draft", "--slug", slug, "--title", "Extra", "--file", file],
+        ));
+    }
+    {
+        let connection = Connection::open(&db).unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 6);
+        let identities: Vec<(String, String, String)> = {
+            let mut statement = connection
+                .prepare("SELECT slug, translation_id, language FROM articles ORDER BY slug")
+                .unwrap();
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(
+            identities,
+            vec![
+                ("alpha".to_owned(), "alpha".to_owned(), "vi".to_owned()),
+                ("beta".to_owned(), "beta".to_owned(), "vi".to_owned()),
+                ("delta".to_owned(), "delta".to_owned(), "vi".to_owned()),
+                ("epsilon".to_owned(), "epsilon".to_owned(), "vi".to_owned()),
+                ("gamma".to_owned(), "gamma".to_owned(), "vi".to_owned()),
+                ("zeta".to_owned(), "zeta".to_owned(), "vi".to_owned()),
+            ]
+        );
+    }
+
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "--slug",
+            "alpha-en",
+            "--title",
+            "Alpha English",
+            "--file",
+            file,
+            "--language",
+            "en",
+            "--translation-id",
+            "alpha",
+        ],
+    ));
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "alpha", "--language", "en"])
+            .status
+            .success()
+    );
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "beta", "--language", "vi"])
+            .status
+            .success()
+    );
+
+    success(cli(&db, &["publish", "--slug", "alpha-en"]));
+    let output = cli(&db, &["counterpart", "--slug", "alpha", "--language", "en"]);
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/alpha-en"));
+    let output = cli(
+        &db,
+        &["counterpart", "--slug", "alpha-en", "--language", "vi"],
+    );
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/alpha"));
+    assert!(
+        !cli(&db, &["counterpart", "--slug", "beta", "--language", "vi"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn migrates_v5_database_to_v6_and_backfills_translation_identities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch(include_str!("../src/schema.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/revisions.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/auth.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/editorial.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../src/withdrawals.sql"))
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO articles (slug) VALUES ('v5-one'), ('v5-two')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO article_revisions (article_id, title, body, created_at)
+                 VALUES (1, 'One', 'Body one', 1700000000),
+                        (2, 'Two', 'Body two', 1700000001)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE articles
+                 SET draft_revision_id = id,
+                     published_revision_id = CASE WHEN slug = 'v5-one' THEN id ELSE NULL END,
+                     published_at = CASE WHEN slug = 'v5-one' THEN 1700000000 ELSE NULL END",
+                [],
+            )
+            .unwrap();
+        let v: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(v, 5);
+    }
+
+    let file = tmp.path().join("en.txt");
+    fs::write(&file, "English body").unwrap();
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "--slug",
+            "v5-one-en",
+            "--title",
+            "One EN",
+            "--file",
+            file.to_str().unwrap(),
+            "--language",
+            "en",
+            "--translation-id",
+            "v5-one",
+        ],
+    ));
+    success(cli(&db, &["publish", "--slug", "v5-one-en"]));
+
+    let connection = Connection::open(&db).unwrap();
+    let v: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(v, 6);
+    let output = cli(
+        &db,
+        &["counterpart", "--slug", "v5-one", "--language", "en"],
+    );
+    success(output.clone());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("/articles/v5-one-en"));
+}

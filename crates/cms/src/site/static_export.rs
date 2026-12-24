@@ -155,22 +155,15 @@ fn read_published_snapshot(
     mut consume: impl FnMut(content::Article) -> Result<()>,
 ) -> Result<()> {
     let connection = content::open_read_only(path)?;
-    let mut query = connection.prepare(
-        "SELECT a.slug, r.title, a.published_at, r.body, r.blocks
+    let columns = content::translation_projection(&connection)?;
+    let mut query = connection.prepare(&format!(
+        "SELECT a.slug, r.title, a.published_at, {columns}, r.body, r.blocks
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
-         ORDER BY a.published_at DESC, a.slug",
-    )?;
+         ORDER BY a.published_at DESC, a.slug"
+    ))?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
-        consume(content::Article {
-            summary: content::ArticleSummary {
-                slug: row.get(0)?,
-                title: row.get(1)?,
-                published_at: row.get(2)?,
-            },
-            body: row.get(3)?,
-            blocks: row.get(4)?,
-        })?;
+        consume(content::read_article(row)?)?;
     }
     Ok(())
 }
