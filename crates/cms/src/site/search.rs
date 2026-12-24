@@ -9,8 +9,6 @@ use minijinja::context;
 use serde::Deserialize;
 use tokio::task::spawn_blocking;
 
-use crate::content;
-
 use super::{Site, Summary, server_error};
 
 #[derive(Deserialize)]
@@ -32,10 +30,11 @@ pub(super) async fn search(
     let results = if term.is_empty() {
         Vec::new()
     } else {
-        let db = site.db.clone();
+        let articles = site.articles.clone();
         let needle = term.clone();
         let result = spawn_blocking(move || {
-            content::search_published(&db, &needle)?
+            articles
+                .search_published(&needle)?
                 .into_iter()
                 .map(Summary::try_from)
                 .collect::<anyhow::Result<Vec<_>>>()
