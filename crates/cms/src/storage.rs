@@ -6,6 +6,7 @@ use anyhow::Result;
 
 pub trait ArticleReader: Send + Sync {
     fn list_published(&self) -> Result<Vec<ArticleSummary>>;
+    fn recent_published(&self) -> Result<Vec<ArticleSummary>>;
     fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>>;
     fn get_published(&self, slug: &str) -> Result<Option<Article>>;
 }

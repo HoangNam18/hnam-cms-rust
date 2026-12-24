@@ -10,7 +10,7 @@ use chrono::{DateTime, SecondsFormat};
 
 use super::{Site, server_error};
 use crate::{
-    content::{self, ArticleSummary},
+    content::ArticleSummary,
     sitemap::{canonical_article_url, escape_xml},
 };
 
@@ -69,9 +69,8 @@ pub(super) async fn atom(State(site): State<Arc<Site>>) -> Response {
         )
             .into_response();
     };
-    let db = site.db.clone();
-    match tokio::task::spawn_blocking(move || render(&origin, &content::recent_published(&db)?))
-        .await
+    let articles = site.articles.clone();
+    match tokio::task::spawn_blocking(move || render(&origin, &articles.recent_published()?)).await
     {
         Ok(Ok(body)) => (
             [

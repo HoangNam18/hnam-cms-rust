@@ -165,6 +165,10 @@ impl crate::storage::ArticleReader for SqliteReader {
         list_published(&self.0)
     }
 
+    fn recent_published(&self) -> Result<Vec<ArticleSummary>> {
+        recent_published(&self.0)
+    }
+
     fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>> {
         list_published_index(&self.0)
     }
