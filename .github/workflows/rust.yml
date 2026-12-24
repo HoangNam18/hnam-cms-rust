@@ -37,3 +37,9 @@ jobs:
         run: |
           cargo +stable build --locked --bin hnam-cms-rust
           python3 -m unittest discover -s tests -p test_concurrent_editorial.py
+      - name: Check the standalone query benchmark
+        if: matrix.check == 'clippy'
+        working-directory: benchmarks/queries
+        run: |
+          cargo +stable fmt -- --check
+          cargo +stable clippy --locked -- -D warnings
