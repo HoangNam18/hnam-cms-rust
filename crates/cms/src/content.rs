@@ -6,8 +6,17 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 use crate::{auth::ClientError, revisions::append_revision};
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
-const SCHEMA_VERSION: i64 = 6;
+/// Schema version this build reads and writes; keep in sync with the latest migration.
+pub const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUIRED_TABLES: [&str; 6] = [
+    "articles",
+    "article_revisions",
+    "article_withdrawals",
+    "users",
+    "sessions",
+    "publication_jobs",
+];
 
 pub struct ArticleSummary {
     pub slug: String,
@@ -92,6 +101,28 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
+pub fn check_readiness(path: &Path) -> Result<()> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // Probes should fail fast instead of waiting out the usual busy timeout.
+    connection.busy_timeout(Duration::from_millis(100))?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(
+        version == SCHEMA_VERSION,
+        "unsupported SQLite schema version {version}"
+    );
+    // Bound the probe so a large database cannot stall the readiness endpoint.
+    for table in REQUIRED_TABLES {
+        connection
+            .query_row(
+                &format!("SELECT 1 FROM {table} WHERE rowid > 0 LIMIT 1"),
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+    }
+    Ok(())
+}
+
 pub fn open_admin(path: &Path) -> Result<Connection> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     connection.pragma_update(None, "foreign_keys", true)?;
@@ -158,6 +189,9 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
 pub struct SqliteReader(pub std::path::PathBuf);
 
 impl crate::storage::ArticleReader for SqliteReader {
+    fn check_readiness(&self) -> Result<()> {
+        check_readiness(&self.0)
+    }
     fn list_published(&self) -> Result<Vec<ArticleSummary>> {
         list_published(&self.0)
     }
