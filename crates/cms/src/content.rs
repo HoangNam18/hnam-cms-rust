@@ -7,8 +7,8 @@ use crate::{auth::ClientError, revisions::append_revision};
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 pub const DEFAULT_LANGUAGE: &str = "vi";
+const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const TRANSLATION_SCHEMA_VERSION: i64 = 6;
 
 pub struct ArticleSummary {
     pub slug: String,
@@ -24,6 +24,12 @@ pub struct Article {
     pub blocks: Option<String>,
 }
 
+mod export;
+pub use export::export_json;
+pub(crate) mod database;
+pub(crate) mod import;
+pub(crate) mod locales;
+
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
     let path = std::path::absolute(path).context("resolve SQLite path")?;
@@ -32,12 +38,33 @@ fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     Ok(connection)
 }
 
+pub(crate) fn checkpoint_after_shutdown(path: &Path) -> Result<()> {
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::ZERO)?;
+    // Read the journal mode to initialize the pager on this new connection.
+    let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode != "wal" {
+        return Ok(());
+    }
+    let busy: i32 = db.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    ensure!(busy == 0, "database is busy; WAL retained");
+    Ok(())
+}
+
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection> {
+    open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+}
+
 pub fn open_for_write(path: &Path) -> Result<Connection> {
     let mut connection = open(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current == SCHEMA_VERSION && has_translation_columns(&connection)? {
+        return Ok(connection);
+    }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match version {
@@ -52,13 +79,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
             transaction.execute_batch(include_str!("auth.sql"))?;
         }
         2 => transaction.execute_batch(include_str!("auth.sql"))?,
-        3..=5 => (),
-        TRANSLATION_SCHEMA_VERSION => {
-            ensure!(
-                has_translation_columns(&transaction)?,
-                "corrupt SQLite schema version {version}: translation columns missing"
-            );
-        }
+        3..=SCHEMA_VERSION => (),
         _ => bail!("unsupported SQLite schema version {version}"),
     }
     if version < 4 {
@@ -67,8 +88,11 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     if version < 5 {
         transaction.execute_batch(include_str!("withdrawals.sql"))?;
     }
-    if version < TRANSLATION_SCHEMA_VERSION {
-        apply_translation_migration(&transaction)?;
+    if version < 6 {
+        transaction.execute_batch(include_str!("schedules.sql"))?;
+    }
+    if !has_translation_columns(&transaction)? {
+        transaction.execute_batch(include_str!("translations.sql"))?;
     }
     transaction.commit()?;
     Ok(connection)
@@ -94,28 +118,6 @@ fn column_exists(connection: &Connection, column: &str) -> Result<bool> {
 
 fn has_translation_columns(connection: &Connection) -> Result<bool> {
     Ok(column_exists(connection, "language")? && column_exists(connection, "translation_id")?)
-}
-
-fn apply_translation_migration(connection: &Connection) -> Result<()> {
-    if has_translation_columns(connection)? {
-        connection.execute(
-            "UPDATE articles SET language = 'vi' WHERE language IS NULL OR language = ''",
-            [],
-        )?;
-        connection.execute(
-            "UPDATE articles SET translation_id = slug WHERE translation_id IS NULL OR translation_id = ''",
-            [],
-        )?;
-        connection.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS articles_translation_language
-             ON articles (translation_id, language)",
-            [],
-        )?;
-        connection.pragma_update(None, "user_version", TRANSLATION_SCHEMA_VERSION)?;
-        return Ok(());
-    }
-    connection.execute_batch(include_str!("translations.sql"))?;
-    Ok(())
 }
 
 fn valid_slug(slug: &str) -> bool {
@@ -239,12 +241,34 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
     })
 }
 
-fn read_article(row: &Row<'_>) -> rusqlite::Result<Article> {
+pub(crate) fn read_article(row: &Row<'_>) -> rusqlite::Result<Article> {
     Ok(Article {
         summary: summary(row)?,
         body: row.get(5)?,
         blocks: row.get(6)?,
     })
+}
+
+pub struct SqliteReader(pub std::path::PathBuf);
+
+impl crate::storage::ArticleReader for SqliteReader {
+    fn published_translations(&self, slug: &str) -> Result<Vec<ArticleSummary>> {
+        published_translations(&self.0, slug)
+    }
+    fn find_counterpart(&self, slug: &str, language: &str) -> Result<Option<Article>> {
+        find_counterpart(&self.0, slug, language)
+    }
+    fn list_published(&self) -> Result<Vec<ArticleSummary>> {
+        list_published(&self.0)
+    }
+
+    fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>> {
+        list_published_index(&self.0)
+    }
+
+    fn get_published(&self, slug: &str) -> Result<Option<Article>> {
+        get_published(&self.0, slug)
+    }
 }
 
 pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
@@ -366,6 +390,42 @@ pub fn published_translations(path: &Path, slug: &str) -> Result<Vec<ArticleSumm
     Ok(query
         .query_map([slug], summary)?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn translation_projection(connection: &Connection) -> Result<&'static str> {
+    Ok(if has_translation_columns(connection)? {
+        "a.language,a.translation_id"
+    } else {
+        "'vi',a.slug"
+    })
+}
+
+/// Read only the first part of each published body for the public index.
+pub fn list_published_index(path: &Path) -> Result<Vec<(ArticleSummary, String)>> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let columns = translation_projection(&connection)?;
+    let mut query = connection.prepare(&format!(
+        "SELECT a.slug, r.title, a.published_at, {columns}, substr(r.body, 1, 512)
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug"
+    ))?;
+    Ok(query
+        .query_map([], |row| {
+            let body: String = row.get(5)?;
+            Ok((summary(row)?, excerpt(&body)))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn excerpt(body: &str) -> String {
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(159).collect();
+    if chars.nth(1).is_some() {
+        format!("{}…", prefix.trim_end())
+    } else {
+        text
+    }
 }
 
 #[cfg(test)]

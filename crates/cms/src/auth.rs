@@ -59,6 +59,16 @@ fn password_hash(password: &[u8], salt: &[u8]) -> Result<[u8; 32]> {
     Ok(result)
 }
 
+fn validate_provisioned_password(password: &[u8]) -> Result<()> {
+    ensure!(
+        password.len() <= 1024
+            && str::from_utf8(password)
+                .is_ok_and(|text| text.chars().take(12).count() == 12 && !text.trim().is_empty()),
+        "password must contain at least 12 Unicode characters, include a non-whitespace character, and use at most 1024 UTF-8 bytes"
+    );
+    Ok(())
+}
+
 pub fn create_user(
     connection: &Connection,
     username: &str,
@@ -73,10 +83,7 @@ pub fn create_user(
         matches!(role, "editor" | "publisher" | "administrator"),
         "role must be editor, publisher, or administrator"
     );
-    ensure!(
-        (12..=1024).contains(&password.len()) && str::from_utf8(password).is_ok(),
-        "password must have 12–1024 bytes of UTF-8"
-    );
+    validate_provisioned_password(password)?;
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(anyhow::Error::msg)?;
     connection.execute(
@@ -84,6 +91,38 @@ pub fn create_user(
         params![username, role, salt, password_hash(password, &salt)?],
     )?;
     Ok(())
+}
+
+pub fn session_expiries(connection: &Connection, username: &str) -> Result<Vec<i64>> {
+    let user: i64 = connection
+        .query_row(
+            "SELECT id FROM users WHERE username = ?1",
+            [username],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    let mut query = connection.prepare(
+        "SELECT expires_at FROM sessions WHERE user_id = ?1 AND expires_at > ?2 ORDER BY expires_at",
+    )?;
+    Ok(query
+        .query_map(params![user, now()?], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn revoke_sessions(connection: &mut Connection, username: &str) -> Result<usize> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let user: i64 = tx
+        .query_row(
+            "SELECT id FROM users WHERE username = ?1",
+            [username],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(ClientError::NotFound)?;
+    let count = tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user])?;
+    tx.commit()?;
+    Ok(count)
 }
 
 pub fn disable_user(connection: &mut Connection, username: &str) -> Result<()> {
