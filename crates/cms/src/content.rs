@@ -12,6 +12,9 @@ pub const MAX_BODY_BYTES: usize = 1 << 20;
 const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+mod search;
+pub use search::search_published;
+
 pub struct ArticleSummary {
     pub slug: String,
     pub title: String,
@@ -171,6 +174,10 @@ impl crate::storage::ArticleReader for SqliteReader {
 
     fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>> {
         list_published_index(&self.0)
+    }
+
+    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>> {
+        search_published(&self.0, term)
     }
 
     fn get_published(&self, slug: &str) -> Result<Option<Article>> {
