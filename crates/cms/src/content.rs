@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
@@ -12,23 +12,32 @@ pub const MAX_BODY_BYTES: usize = 1 << 20;
 const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+mod search;
+pub use search::search_published;
+
 pub struct ArticleSummary {
     pub slug: String,
     pub title: String,
     pub published_at: i64,
 }
 
+mod recent;
+pub use recent::recent_published;
+
 pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
     pub blocks: Option<String>,
+    pub meta_description: Option<String>,
 }
 
 mod export;
 pub use export::export_json;
 pub(crate) mod database;
+pub(crate) mod features;
 pub(crate) mod import;
 pub(crate) mod locales;
+pub(crate) mod review_notes;
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
@@ -61,8 +70,12 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
-    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current == SCHEMA_VERSION {
+    let (current, ready): (i64, bool) = connection.query_row(
+        "SELECT user_version, (SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('article_features', 'revision_descriptions', 'revision_notes')) = 3
+         FROM pragma_user_version",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if current == SCHEMA_VERSION && ready {
         return Ok(connection);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -91,6 +104,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     if version < 6 {
         transaction.execute_batch(include_str!("schedules.sql"))?;
     }
+    transaction.execute_batch(include_str!("editorial_features.sql"))?;
     transaction.commit()?;
     Ok(connection)
 }
@@ -108,16 +122,7 @@ pub fn create_draft(
     body: &str,
     meta: crate::editorial::Metadata,
 ) -> Result<()> {
-    ensure!(
-        slug.len() <= 120
-            && slug.split('-').all(|word| {
-                !word.is_empty()
-                    && word
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-            }),
-        ClientError::Invalid
-    );
+    validate_slug(slug)?;
     let title = validate_text(title, body)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rows = transaction.execute(
@@ -137,17 +142,41 @@ pub fn create_draft(
     Ok(())
 }
 
-pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+pub fn validate_slug(slug: &str) -> Result<()> {
+    ensure!(
+        slug.len() <= 120
+            && slug.split('-').all(|word| {
+                !word.is_empty()
+                    && word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            }),
+        ClientError::Invalid
+    );
+    Ok(())
+}
+
+pub fn validate_title(title: &str) -> Result<()> {
     let title = title.trim();
     ensure!(
         !title.is_empty() && title.chars().count() <= 200,
-        ClientError::Invalid
+        "title must have 1–200 characters"
     );
+    Ok(())
+}
+
+pub fn validate_body(body: &str) -> Result<()> {
     ensure!(
         !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
-        ClientError::Invalid
+        "body must have 1 byte–1 MiB of UTF-8 text"
     );
-    Ok(title)
+    Ok(())
+}
+
+pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+    validate_title(title).map_err(|_| ClientError::Invalid)?;
+    validate_body(body).map_err(|_| ClientError::Invalid)?;
+    Ok(title.trim())
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
@@ -169,8 +198,20 @@ impl crate::storage::ArticleReader for SqliteReader {
         list_published(&self.0)
     }
 
-    fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>> {
-        list_published_index(&self.0)
+    fn recent_published(&self) -> Result<Vec<ArticleSummary>> {
+        recent_published(&self.0)
+    }
+
+    fn list_published_index(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<(ArticleSummary, String)>> {
+        list_published_index(&self.0, limit, offset)
+    }
+
+    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>> {
+        search_published(&self.0, term)
     }
 
     fn get_published(&self, slug: &str) -> Result<Option<Article>> {
@@ -190,12 +231,24 @@ pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+pub fn existing_slugs(path: &Path) -> Result<BTreeSet<String>> {
+    if !path.exists() {
+        return Ok(BTreeSet::new());
+    }
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = connection.prepare("SELECT slug FROM articles ORDER BY slug")?;
+    Ok(query
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(connection
         .query_row(
-            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks
+            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks, d.description
              FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+             LEFT JOIN revision_descriptions d ON d.revision_id = r.id
              WHERE a.slug = ?1",
             [slug],
             |row| {
@@ -203,6 +256,7 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
                     summary: summary(row)?,
                     body: row.get(3)?,
                     blocks: row.get(4)?,
+                    meta_description: row.get(5)?,
                 })
             },
         )
@@ -210,15 +264,21 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
 }
 
 /// Read only the first part of each published body for the public index.
-pub fn list_published_index(path: &Path) -> Result<Vec<(ArticleSummary, String)>> {
+pub fn list_published_index(
+    path: &Path,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<(ArticleSummary, String)>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = connection.prepare(
         "SELECT a.slug, r.title, a.published_at, substr(r.body, 1, 512)
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
-         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug",
+         LEFT JOIN article_features f ON f.article_id = a.id
+         WHERE a.published_revision_id IS NOT NULL
+         ORDER BY (f.article_id IS NOT NULL) DESC, a.published_at DESC, a.slug LIMIT ?1 OFFSET ?2",
     )?;
     Ok(query
-        .query_map([], |row| {
+        .query_map([limit, offset], |row| {
             let body: String = row.get(3)?;
             Ok((summary(row)?, excerpt(&body)))
         })?
