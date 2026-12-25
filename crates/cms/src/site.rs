@@ -107,6 +107,7 @@ pub async fn serve(
 ) -> Result<()> {
     let checkpoint_db = db.clone();
     let mut templates = Environment::new();
+    templates.add_filter("article_description", article_description);
     templates.add_template(PAGE, include_str!("page.html"))?;
     let listener = TcpListener::bind(addr)
         .await
@@ -246,10 +247,16 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
         ) {
-            (Ok(summary), Ok(blocks)) => render(
-                &site,
-                context! {title => &summary.title, article => &summary, body => article.body, blocks},
-            ),
+            (Ok(summary), Ok(blocks)) => {
+                let canonical_url = site
+                    .origin
+                    .as_deref()
+                    .map(|origin| crate::sitemap::canonical_article_url(origin, &summary.slug));
+                render(
+                    &site,
+                    context! {title => &summary.title, article => &summary, body => article.body, blocks, canonical_url},
+                )
+            }
             (Err(error), _) | (_, Err(error)) => server_error(error),
         },
         Ok(Ok(None)) => (
@@ -263,6 +270,17 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             .into_response(),
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
+    }
+}
+
+fn article_description(body: &str) -> String {
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(159).collect();
+    if chars.nth(1).is_some() {
+        format!("{}…", prefix.trim_end())
+    } else {
+        text
     }
 }
 
