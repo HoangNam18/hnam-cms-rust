@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
@@ -108,16 +108,7 @@ pub fn create_draft(
     body: &str,
     meta: crate::editorial::Metadata,
 ) -> Result<()> {
-    ensure!(
-        slug.len() <= 120
-            && slug.split('-').all(|word| {
-                !word.is_empty()
-                    && word
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-            }),
-        ClientError::Invalid
-    );
+    validate_slug(slug)?;
     let title = validate_text(title, body)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rows = transaction.execute(
@@ -137,17 +128,96 @@ pub fn create_draft(
     Ok(())
 }
 
-pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+pub fn validate_slug(slug: &str) -> Result<()> {
+    ensure!(
+        slug.len() <= 120
+            && slug.split('-').all(|word| {
+                !word.is_empty()
+                    && word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            }),
+        ClientError::Invalid
+    );
+    Ok(())
+}
+
+pub const MAX_TITLE_CHARS: usize = 200;
+
+/// Typed validation failure for an article title, carrying the limits so
+/// callers can render their own wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleError {
+    Empty,
+    TooLong { chars: usize, max: usize },
+}
+
+impl std::fmt::Display for TitleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TitleError::Empty => write!(f, "title must not be empty"),
+            TitleError::TooLong { chars, max } => {
+                write!(f, "title must have at most {max} characters (got {chars})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TitleError {}
+
+/// Typed validation failure for an article body, carrying the limits so
+/// callers can render their own wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyError {
+    Empty,
+    TooLong { bytes: usize, max: usize },
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BodyError::Empty => write!(f, "body must not be empty"),
+            BodyError::TooLong { bytes, max } => {
+                write!(f, "body must be at most {max} bytes of UTF-8 text (got {bytes})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BodyError {}
+
+pub fn validate_title(title: &str) -> std::result::Result<(), TitleError> {
     let title = title.trim();
-    ensure!(
-        !title.is_empty() && title.chars().count() <= 200,
-        ClientError::Invalid
-    );
-    ensure!(
-        !body.trim().is_empty() && body.len() <= MAX_BODY_BYTES,
-        ClientError::Invalid
-    );
-    Ok(title)
+    if title.is_empty() {
+        return Err(TitleError::Empty);
+    }
+    let chars = title.chars().count();
+    if chars > MAX_TITLE_CHARS {
+        return Err(TitleError::TooLong {
+            chars,
+            max: MAX_TITLE_CHARS,
+        });
+    }
+    Ok(())
+}
+
+pub fn validate_body(body: &str) -> std::result::Result<(), BodyError> {
+    if body.trim().is_empty() {
+        return Err(BodyError::Empty);
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Err(BodyError::TooLong {
+            bytes: body.len(),
+            max: MAX_BODY_BYTES,
+        });
+    }
+    Ok(())
+}
+
+pub fn validate_text<'a>(title: &'a str, body: &str) -> Result<&'a str> {
+    validate_title(title).map_err(|_| ClientError::Invalid)?;
+    validate_body(body).map_err(|_| ClientError::Invalid)?;
+    Ok(title.trim())
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
@@ -187,6 +257,17 @@ pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
     )?;
     Ok(query
         .query_map([], summary)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn existing_slugs(path: &Path) -> Result<BTreeSet<String>> {
+    if !path.exists() {
+        return Ok(BTreeSet::new());
+    }
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = connection.prepare("SELECT slug FROM articles ORDER BY slug")?;
+    Ok(query
+        .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
