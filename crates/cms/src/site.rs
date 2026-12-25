@@ -150,6 +150,7 @@ pub async fn serve(
         .route("/archive/{year}", get(archive_year))
         .route("/archive/{year}/{month}", get(archive_month))
         .route("/sitemap.xml", get(sitemap))
+        .route("/robots.txt", get(robots))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .with_state(Arc::new(Site {
@@ -216,6 +217,23 @@ pub(crate) async fn shutdown() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn robots(State(site): State<Arc<Site>>) -> Response {
+    let mut body =
+        "User-agent: *\nDisallow: /admin$\nDisallow: /admin/\nDisallow: /api/\n".to_owned();
+    if let Some(origin) = &site.origin {
+        body.push_str(&format!("Sitemap: {origin}/sitemap.xml\n"));
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 async fn index(State(site): State<Arc<Site>>) -> Response {
