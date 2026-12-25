@@ -18,6 +18,9 @@ pub struct ArticleSummary {
     pub published_at: i64,
 }
 
+mod recent;
+pub use recent::recent_published;
+
 pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
@@ -167,6 +170,10 @@ impl crate::storage::ArticleReader for SqliteReader {
 
     fn list_published(&self) -> Result<Vec<ArticleSummary>> {
         list_published(&self.0)
+    }
+
+    fn recent_published(&self) -> Result<Vec<ArticleSummary>> {
+        recent_published(&self.0)
     }
 
     fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>> {

@@ -1,3 +1,5 @@
+mod atom;
+
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -152,6 +154,7 @@ pub async fn serve(
         .route("/sitemap.xml", get(sitemap))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
+        .route("/feed.atom", get(atom::atom))
         .with_state(Arc::new(Site {
             articles: Arc::new(content::SqliteReader(db.clone())),
             templates,
