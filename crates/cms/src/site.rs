@@ -1,3 +1,5 @@
+mod atom;
+
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -18,7 +20,11 @@ use crate::{
     editorial,
 };
 
+mod etag;
+
 const PAGE: &str = "page.html";
+
+mod search;
 
 struct Site {
     articles: Arc<dyn crate::storage::ArticleReader>,
@@ -32,6 +38,7 @@ mod template_override;
 
 #[derive(Serialize)]
 struct Summary {
+    published_at_iso: String,
     slug: String,
     title: String,
     day: String,
@@ -49,6 +56,7 @@ impl TryFrom<ArticleSummary> for Summary {
             slug: article.slug,
             title: article.title,
             day: date.format("%Y-%m-%d").to_string(),
+            published_at_iso: date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             date_label: date.format("%d/%m/%Y").to_string(),
             excerpt: String::new(),
         })
@@ -104,18 +112,23 @@ pub async fn serve(
     origin: Option<&str>,
     metrics_addr: Option<&str>,
     templates_dir: Option<&std::path::Path>,
+    trusted_proxies: Vec<crate::admin::TrustedProxy>,
 ) -> Result<()> {
     let checkpoint_db = db.clone();
     let mut templates = Environment::new();
+    templates.add_filter("article_description", article_description);
     templates.add_template(PAGE, include_str!("page.html"))?;
+    templates.add_function("article_jsonld", article_jsonld);
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
+    templates.add_template("search.html", include_str!("search.html"))?;
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
     templates.add_function("heading_outline", headings::outline);
     template_override::load(&mut templates, templates_dir)?;
     let app = Router::new()
+        .route("/search", get(search::search))
         .route("/admin", get(shell))
         .route("/admin/", get(shell))
         .route(
@@ -150,14 +163,18 @@ pub async fn serve(
         .route("/archive/{year}", get(archive_year))
         .route("/archive/{year}/{month}", get(archive_month))
         .route("/sitemap.xml", get(sitemap))
+        .route("/robots.txt", get(robots))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
+        .route("/feed.atom", get(atom::atom))
         .with_state(Arc::new(Site {
             articles: Arc::new(content::SqliteReader(db.clone())),
             templates,
             origin: canonical_origin,
         }));
-    let app = app.merge(crate::admin::routes(db, address, origin)?);
+    let app = app
+        .layer(axum::middleware::from_fn(etag::conditional_pages))
+        .merge(crate::admin::routes(db, address, origin, trusted_proxies)?);
     eprintln!("Serving CMS at http://{address}");
     let (stopping, stopped) = tokio::sync::oneshot::channel();
     let (app, _metrics) = match metrics_addr {
@@ -218,11 +235,55 @@ pub(crate) async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-async fn index(State(site): State<Arc<Site>>) -> Response {
+async fn robots(State(site): State<Arc<Site>>) -> Response {
+    let mut body =
+        "User-agent: *\nDisallow: /admin$\nDisallow: /admin/\nDisallow: /api/\n".to_owned();
+    if let Some(origin) = &site.origin {
+        body.push_str(&format!("Sitemap: {origin}/sitemap.xml\n"));
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct IndexQuery {
+    page: Option<String>,
+}
+
+async fn index(
+    State(site): State<Arc<Site>>,
+    query: Result<axum::extract::Query<IndexQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    const PAGE_SIZE: usize = 20;
+    let invalid = || {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            "Invalid page number.\n",
+        )
+            .into_response()
+    };
+    let Ok(axum::extract::Query(query)) = query else {
+        return invalid();
+    };
+    let number = match query.page.as_deref() {
+        None | Some("") => 1,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(number @ 1..=10000) => number,
+            _ => return invalid(),
+        },
+    };
     let articles = site.articles.clone();
     match spawn_blocking(move || {
         articles
-            .list_published_index()?
+            .list_published_index(PAGE_SIZE as i64 + 1, (number - 1) * PAGE_SIZE as i64)?
             .into_iter()
             .map(|(article, excerpt)| {
                 let mut summary = Summary::try_from(article)?;
@@ -233,7 +294,19 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
     })
     .await
     {
-        Ok(Ok(articles)) => render(&site, context! {title => "Bài viết", articles}),
+        Ok(Ok(mut articles)) => {
+            if number > 1 && articles.is_empty() {
+                return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")])
+                    .into_response();
+            }
+            let next_page = (articles.len() > PAGE_SIZE && number < 10000).then_some(number + 1);
+            let previous_page = (number > 1).then_some(number - 1);
+            articles.truncate(PAGE_SIZE);
+            render(
+                &site,
+                context! {title => "Bài viết", articles, previous_page, next_page},
+            )
+        }
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
     }
@@ -246,10 +319,16 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
         ) {
-            (Ok(summary), Ok(blocks)) => render(
-                &site,
-                context! {title => &summary.title, article => &summary, body => article.body, blocks},
-            ),
+            (Ok(summary), Ok(blocks)) => {
+                let canonical_url = site
+                    .origin
+                    .as_deref()
+                    .map(|origin| crate::sitemap::canonical_article_url(origin, &summary.slug));
+                render(
+                    &site,
+                    context! {title => &summary.title, article => &summary, body => article.body, blocks, canonical_url},
+                )
+            }
             (Err(error), _) | (_, Err(error)) => server_error(error),
         },
         Ok(Ok(None)) => (
@@ -263,6 +342,17 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             .into_response(),
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
+    }
+}
+
+fn article_description(body: &str) -> String {
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(159).collect();
+    if chars.nth(1).is_some() {
+        format!("{}…", prefix.trim_end())
+    } else {
+        text
     }
 }
 
@@ -335,6 +425,22 @@ async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<Stri
     }
 }
 
+fn article_jsonld(title: &str, day: &str, url: &str) -> minijinja::Value {
+    let encoded = serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "Article",
+        "headline": title,
+        "datePublished": day,
+        "url": url,
+    })
+    .to_string()
+    .replace('<', r"\u003c")
+    .replace('>', r"\u003e")
+    .replace('&', r"\u0026");
+    // HTML delimiters are escaped before embedding this JSON in a script.
+    minijinja::Value::from_safe_string(encoded)
+}
+
 fn api_server_error(error: impl std::fmt::Display) -> Response {
     eprintln!("serve API: {error}");
     (
@@ -355,8 +461,9 @@ fn render(site: &Site, data: minijinja::Value) -> Response {
     {
         Ok(html) => (
             [
-                (header::CACHE_CONTROL, "no-cache"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "no-cache".to_owned()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                (header::ETAG, etag::html_etag(&html)),
             ],
             Html(html),
         )

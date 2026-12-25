@@ -7,6 +7,7 @@ export type Item = Stamp & { title: string; slug: string; state: State; revision
 export type Listing = { items: Item[]; total: number }
 export type Revision = Stamp & { id: number; title: string; body: string; blocks: Block[] | null }
 export type History = {
+  featured?: boolean
   lock_version: number
   draft_revision_id: number
   published_revision_id: number | null
