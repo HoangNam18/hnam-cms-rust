@@ -5,6 +5,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 
 use crate::{auth::ClientError, revisions::append_revision};
 
+mod archive;
+pub use archive::list_published_between;
+
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -158,6 +161,10 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
 pub struct SqliteReader(pub std::path::PathBuf);
 
 impl crate::storage::ArticleReader for SqliteReader {
+    fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>> {
+        list_published_between(&self.0, start, end)
+    }
+
     fn list_published(&self) -> Result<Vec<ArticleSummary>> {
         list_published(&self.0)
     }
