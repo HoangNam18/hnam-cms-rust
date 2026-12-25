@@ -1,3 +1,5 @@
+mod atom;
+
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
@@ -19,6 +21,8 @@ use crate::{
 };
 
 const PAGE: &str = "page.html";
+
+mod search;
 
 struct Site {
     articles: Arc<dyn crate::storage::ArticleReader>,
@@ -111,11 +115,13 @@ pub async fn serve(
     let listener = TcpListener::bind(addr)
         .await
         .context("listen for HTTP requests")?;
+    templates.add_template("search.html", include_str!("search.html"))?;
     let address = listener.local_addr()?;
     let canonical_origin = crate::sitemap::canonical_origin(address, origin)?;
     templates.add_function("heading_outline", headings::outline);
     template_override::load(&mut templates, templates_dir)?;
     let app = Router::new()
+        .route("/search", get(search::search))
         .route("/admin", get(shell))
         .route("/admin/", get(shell))
         .route(
@@ -150,8 +156,10 @@ pub async fn serve(
         .route("/archive/{year}", get(archive_year))
         .route("/archive/{year}/{month}", get(archive_month))
         .route("/sitemap.xml", get(sitemap))
+        .route("/robots.txt", get(robots))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
+        .route("/feed.atom", get(atom::atom))
         .with_state(Arc::new(Site {
             articles: Arc::new(content::SqliteReader(db.clone())),
             templates,
@@ -218,11 +226,55 @@ pub(crate) async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-async fn index(State(site): State<Arc<Site>>) -> Response {
+async fn robots(State(site): State<Arc<Site>>) -> Response {
+    let mut body =
+        "User-agent: *\nDisallow: /admin$\nDisallow: /admin/\nDisallow: /api/\n".to_owned();
+    if let Some(origin) = &site.origin {
+        body.push_str(&format!("Sitemap: {origin}/sitemap.xml\n"));
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct IndexQuery {
+    page: Option<String>,
+}
+
+async fn index(
+    State(site): State<Arc<Site>>,
+    query: Result<axum::extract::Query<IndexQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    const PAGE_SIZE: usize = 20;
+    let invalid = || {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            "Invalid page number.\n",
+        )
+            .into_response()
+    };
+    let Ok(axum::extract::Query(query)) = query else {
+        return invalid();
+    };
+    let number = match query.page.as_deref() {
+        None | Some("") => 1,
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(number @ 1..=10000) => number,
+            _ => return invalid(),
+        },
+    };
     let articles = site.articles.clone();
     match spawn_blocking(move || {
         articles
-            .list_published_index()?
+            .list_published_index(PAGE_SIZE as i64 + 1, (number - 1) * PAGE_SIZE as i64)?
             .into_iter()
             .map(|(article, excerpt)| {
                 let mut summary = Summary::try_from(article)?;
@@ -233,7 +285,19 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
     })
     .await
     {
-        Ok(Ok(articles)) => render(&site, context! {title => "Bài viết", articles}),
+        Ok(Ok(mut articles)) => {
+            if number > 1 && articles.is_empty() {
+                return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")])
+                    .into_response();
+            }
+            let next_page = (articles.len() > PAGE_SIZE && number < 10000).then_some(number + 1);
+            let previous_page = (number > 1).then_some(number - 1);
+            articles.truncate(PAGE_SIZE);
+            render(
+                &site,
+                context! {title => "Bài viết", articles, previous_page, next_page},
+            )
+        }
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
     }
