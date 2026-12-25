@@ -147,6 +147,8 @@ pub async fn serve(
         )
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
+        .route("/archive/{year}", get(archive_year))
+        .route("/archive/{year}/{month}", get(archive_month))
         .route("/sitemap.xml", get(sitemap))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
@@ -404,4 +406,61 @@ pub fn preview(article: editorial::Preview) -> Response {
         Ok(html)=>([(header::CONTENT_SECURITY_POLICY.as_str(),"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox"),("x-robots-tag","noindex")],Html(html)).into_response(),
         Err(error)=>server_error(error),
     }
+}
+
+async fn archive_year(State(site): State<Arc<Site>>, Path(year): Path<String>) -> Response {
+    archive(site, year, None).await
+}
+
+async fn archive_month(
+    State(site): State<Arc<Site>>,
+    Path((year, month)): Path<(String, String)>,
+) -> Response {
+    archive(site, year, Some(month)).await
+}
+
+async fn archive(site: Arc<Site>, year: String, month: Option<String>) -> Response {
+    let Some((lo, hi, period)) = archive_bounds(&year, month.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let articles = site.articles.clone();
+    match spawn_blocking(move || {
+        articles
+            .list_published_between(lo, hi)?
+            .into_iter()
+            .map(Summary::try_from)
+            .collect::<Result<Vec<_>>>()
+    })
+    .await
+    {
+        Ok(Ok(articles)) => render(
+            &site,
+            context! {title => format!("Lưu trữ · {period}"), articles},
+        ),
+        Ok(Err(error)) => server_error(error),
+        Err(error) => server_error(error),
+    }
+}
+
+fn archive_bounds(year: &str, month: Option<&str>) -> Option<(i64, i64, String)> {
+    use chrono::{Months, NaiveDate};
+
+    if year.len() != 4 || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let year_number: i32 = year.parse().ok()?;
+    if year_number == 0 {
+        return None;
+    }
+    let (first, duration, label) = match month {
+        Some(month) if month.len() == 2 && month.bytes().all(|byte| byte.is_ascii_digit()) => {
+            (month.parse().ok()?, 1, format!("{year}-{month}"))
+        }
+        Some(_) => return None,
+        None => (1, 12, year.to_owned()),
+    };
+    let start = NaiveDate::from_ymd_opt(year_number, first, 1)?;
+    let end = start.checked_add_months(Months::new(duration))?;
+    let timestamp = |date: NaiveDate| Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp());
+    Some((timestamp(start)?, timestamp(end)?, label))
 }
