@@ -56,6 +56,7 @@ export default function App() {
   const [copySlug, setCopySlug] = useState('')
   const [slug, setSlug] = useState('')
   const [title, setTitle] = useState('')
+  const [metaDescription, setMetaDescription] = useState('')
   const [editing, setEditing] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [conflict, setConflict] = useState(false)
@@ -154,6 +155,7 @@ export default function App() {
     setSchedule(null)
     setSlug('')
     setTitle('')
+    setMetaDescription('')
     setDirty(false)
     setEditing(false)
     setConflict(false)
@@ -301,6 +303,7 @@ export default function App() {
   function showDraft(data: History) {
     setHistory(data)
     setTitle(draftFor(data).title)
+    setMetaDescription(draftFor(data).meta_description ?? '')
     setDirty(false)
     setConflict(false)
     setEditing(true)
@@ -325,7 +328,9 @@ export default function App() {
   }
   async function save() {
     const key = suggestSlug()
-    const payload = { title, ...writer.current!.read() }
+    if ([...metaDescription.trim()].length > 160)
+      throw Error(t('Mô tả SEO chỉ được tối đa 160 ký tự.', 'The SEO description can have at most 160 characters.'))
+    const payload = { title, meta_description: metaDescription, ...writer.current!.read() }
     if (!key || !title.trim() || !payload.body.trim())
       throw Error(t('Nhập tiêu đề, đường dẫn và nội dung.', 'Enter a title, slug and body.'))
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(key))
@@ -389,6 +394,7 @@ export default function App() {
         title: selected.title,
         body: selected.body,
         blocks: selected.blocks,
+        meta_description: selected.meta_description ?? '',
         version,
       })
       closePreview()
@@ -408,6 +414,15 @@ export default function App() {
     const html = await request<string>(articleURL(key) + '/preview/' + target.id)
     setReviewed({ revision: target, html })
   }
+  function toggleFeatured() {
+    if (!history || !canPublish) return
+    const featured = !history.featured
+    run(async () => {
+      await request(articleURL(slug) + '/featured', 'PUT', { featured })
+      setHistory({ ...history, featured })
+    })
+  }
+
   function unpublish() {
     if (!canPublish || !live || !history || dirty || conflict) return
     const revision = live.id
@@ -627,6 +642,18 @@ export default function App() {
                   <div className="sheet settings">
                     <h2>{t('Thông tin bài viết', 'Article details')}</h2>
                     <span className={'pill ' + currentState}>{states[currentState]()}</span>
+                    <label>
+                      {t('Mô tả SEO', 'SEO description')}{' '}
+                      <textarea
+                        rows={3}
+                        value={metaDescription}
+                        disabled={busy}
+                        onChange={(event) => {
+                          setMetaDescription(event.currentTarget.value)
+                          change()
+                        }}
+                      />
+                    </label>
                     {history ? (
                       <section aria-label={t('Lịch xuất bản', 'Publication schedule')}>
                         {schedule ? (
@@ -683,6 +710,11 @@ export default function App() {
                           'The public version stays unchanged until publication.',
                         )}
                       </small>
+                    ) : null}
+                    {canPublish && history ? (
+                      <button type="button" className="normal" disabled={busy} onClick={toggleFeatured}>
+                        {history.featured ? t('Bỏ ghim trên trang chủ', 'Unpin from homepage') : t('Ghim trên trang chủ', 'Pin to homepage')}
+                      </button>
                     ) : null}
                     {canPublish && live ? (
                       <button

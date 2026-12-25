@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tìm kiếm bài viết</title>
+</head>
+<body>
+  <header><nav aria-label="Điều hướng"><a href="/">Bài viết</a></nav></header>
+  <main>
+    <h1>Tìm kiếm bài viết</h1>
+    <form action="/search" method="get" role="search">
+      <label for="query">Từ khóa</label>
+      <input type="search" id="query" name="q" value="{{ query }}" maxlength="120">
+      <button type="submit">Tìm kiếm</button>
+    </form>
+    {% if query %}
+    <h2>Kết quả (tối đa 50 bài)</h2>
+    {% if results %}
+    <ul>
+      {% for item in results %}
+      <li><a href="/articles/{{ item.slug }}">{{ item.title }}</a></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p>Không tìm thấy bài viết.</p>{% endif %}
+    {% endif %}
+  </main>
+</body>
+</html>

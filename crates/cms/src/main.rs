@@ -2,6 +2,7 @@ mod admin;
 mod auth;
 mod content;
 mod editorial;
+mod import;
 mod revisions;
 mod schedules;
 mod site;
@@ -73,6 +74,8 @@ enum Command {
         metrics_addr: Option<String>,
         #[arg(long)]
         templates_dir: Option<PathBuf>,
+        #[arg(long)]
+        trusted_proxy: Vec<admin::TrustedProxy>,
     },
     /// Save a new unpublished article from a UTF-8 text file.
     Draft {
@@ -125,6 +128,14 @@ enum Command {
     User {
         #[command(subcommand)]
         action: UserCommand,
+    },
+    /// Validate a Joomla export and report mapped fields, slug conflicts,
+    /// and missing media without writing article rows.
+    ImportDryRun {
+        #[arg(long, allow_hyphen_values = true)]
+        file: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        media_dir: Option<PathBuf>,
     },
 }
 
@@ -198,6 +209,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "slug"
                     | "title"
                     | "file"
+                    | "media-dir"
                     | "revision"
                     | "version"
                     | "origin"
@@ -207,6 +219,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "out"
                     | "metrics-addr"
                     | "templates-dir"
+                    | "trusted-proxy"
             )
         ) {
             *expect_value = name == flag;
@@ -268,6 +281,7 @@ fn run(cli: Cli) -> Result<()> {
             origin,
             metrics_addr,
             templates_dir,
+            trusted_proxy,
         } => {
             drop(content::open_for_write(&db)?);
             tokio::runtime::Runtime::new()?.block_on(site::serve(
@@ -276,6 +290,7 @@ fn run(cli: Cli) -> Result<()> {
                 origin.as_deref(),
                 metrics_addr.as_deref(),
                 templates_dir.as_deref(),
+                trusted_proxy,
             ))?;
         }
         Command::Draft { slug, title, file } => {
@@ -301,6 +316,15 @@ fn run(cli: Cli) -> Result<()> {
                 None,
             )?;
             println!("Published article at /articles/{slug}");
+        }
+        Command::ImportDryRun { file, media_dir } => {
+            let export = std::fs::read_to_string(&file).context("read Joomla export file")?;
+            // Read-only on purpose: a dry run must not create the database
+            // or write article rows. A missing database means no slugs
+            // exist yet.
+            let existing = content::existing_slugs(&db)?;
+            let report = import::dry_run(&export, &existing, media_dir.as_deref())?;
+            print!("{report}");
         }
         Command::Edit {
             slug,

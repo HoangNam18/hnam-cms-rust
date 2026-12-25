@@ -170,6 +170,7 @@ fn read_published_snapshot(
             },
             body: row.get(3)?,
             blocks: row.get(4)?,
+            meta_description: None,
         })?;
     }
     Ok(())
