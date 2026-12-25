@@ -28,6 +28,9 @@ use crate::{
     revisions, site,
 };
 
+mod proxy;
+pub(crate) use proxy::TrustedProxy;
+
 struct Attempt {
     expires: Instant,
     count: u8,
@@ -42,6 +45,7 @@ struct Admin {
     secure: bool,
     slots: Arc<Semaphore>,
     attempts: LoginAttempts,
+    proxies: Vec<TrustedProxy>,
 }
 
 fn loopback(host: &str) -> bool {
@@ -52,7 +56,12 @@ fn loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<Router> {
+pub fn routes(
+    db: PathBuf,
+    address: SocketAddr,
+    origin: Option<&str>,
+    proxies: Vec<TrustedProxy>,
+) -> Result<Router> {
     let (origins, secure) = if let Some(origin) = origin {
         let uri: Uri = origin.parse()?;
         let valid = match (uri.scheme_str(), uri.authority()) {
@@ -85,6 +94,7 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         secure,
         slots: Arc::new(Semaphore::new(2)),
         attempts: LoginAttempts::default(),
+        proxies,
     });
     Ok(Router::new()
         .route("/api/v1/auth/login", post(dispatch))
@@ -348,7 +358,8 @@ async fn dispatch(
 ) -> Response {
     let token = cookie(request.headers());
     if matched.as_str() == "/api/v1/auth/login" {
-        return login(&admin, client.ip(), token, request).await;
+        let client_ip = proxy::login_address(client.ip(), request.headers(), &admin.proxies);
+        return login(&admin, client_ip, token, request).await;
     }
     if matched.as_str() == "/api/v1/auth/logout" {
         return match run(&admin, move |db| auth::logout(db, &token)).await {

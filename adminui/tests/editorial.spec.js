@@ -811,6 +811,62 @@ test('publisher schedules a reviewed revision and cancels it from the article', 
   }
 })
 
+test('publisher creates, previews and publishes using only the keyboard', async ({ page }, info) => {
+  const { url, stop } = await start(info, ['publisher'])
+  const focusByTab = async (target) => {
+    await check(target).toBeVisible()
+    for (let count = 0; count < 32; count++) {
+      if (await target.evaluate(element => element === document.activeElement)) return
+      await page.keyboard.press('Tab')
+    }
+    await check(target).toBeFocused()
+  }
+  const activate = async (name) => {
+    await focusByTab(button(page, name))
+    await page.keyboard.press('Enter')
+  }
+  const type = async (target, text) => {
+    await focusByTab(target)
+    await page.keyboard.insertText(text)
+  }
+
+  try {
+    await page.goto(url + '/admin/')
+    await check(page.getByRole('main')).toHaveCount(1)
+    await type(page.getByLabel('Tên đăng nhập', { exact: true }), 'publisher')
+    await type(page.getByLabel('Mật khẩu', { exact: true }), password)
+    await activate('Đăng nhập')
+    await activate('Viết bài')
+    await check(page.getByRole('main')).toHaveCount(1)
+    const heading = 'Keyboard-only article'
+    await type(title(page), heading)
+    await type(body(page), 'Draft text entered by keyboard.')
+    await activate('Lưu nháp')
+    await check(page.getByRole('status')).toHaveText('Đã lưu nháp')
+    const publicURL = url + '/articles/keyboard-only-article'
+    expect((await page.request.get(publicURL)).status()).toBe(404)
+
+    await activate('Xem trước')
+    await check(page.getByRole('dialog', { name: /Xem trước/ })).toBeVisible()
+    await check(preview(page).getByRole('heading', { name: heading })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await check(page.getByRole('dialog', { name: /Xem trước/ })).toHaveCount(0)
+    await activate('Xuất bản')
+    await activate('Xác nhận xuất bản')
+    await check(page.getByRole('status')).toHaveText('Đã xuất bản')
+
+    expect((await page.goto(publicURL)).status()).toBe(200)
+    await check(page.getByRole('main')).toHaveCount(1)
+    await check(page.getByRole('heading', { name: heading })).toBeVisible()
+    await focusByTab(page.getByRole('link', { name: 'Tất cả bài viết' }))
+    await page.keyboard.press('Enter')
+    await check(page.getByRole('main')).toHaveCount(1)
+    await check(page.getByRole('main').getByRole('link', { name: heading })).toBeVisible()
+  } finally {
+    await stop()
+  }
+})
+
 test('editorial handoff, stale approvals, isolation and logout', async ({ browser }, info) => {
   const { url, stop } = await start(info, ['editor', 'publisher', 'administrator'])
   const pages = []
@@ -1316,6 +1372,38 @@ test('article list, status filters, literal search and pagination', async ({ pag
     await search.fill('   ')
     await search.press('Enter')
     await check(page.locator('h1 small')).toHaveText('12')
+  } finally {
+    await stop()
+  }
+})
+
+test('login throttling keeps separate proxy-forwarded client addresses when configured', async ({ request }, info) => {
+  const { url, stop } = await start(info, ['editor'], ['--trusted-proxy', '127.0.0.1/32'])
+  try {
+    const login = (address, suppliedPassword) => request.post(url + '/api/v1/auth/login', {
+      headers: { Origin: url, 'X-Forwarded-For': address },
+      data: { username: 'editor', password: suppliedPassword },
+    })
+    for (let i = 0; i < 5; i++) {
+      expect((await login('192.0.2.20', 'incorrect')).status()).toBe(401)
+    }
+    expect((await login('192.0.2.20', password)).status()).toBe(429)
+    expect((await login('192.0.2.21', password)).status()).toBe(200)
+  } finally {
+    await stop()
+  }
+})
+
+test('login ignores forwarded client addresses without a trusted peer', async ({ request }, info) => {
+  const { url, stop } = await start(info, ['editor'])
+  try {
+    for (let i = 0; i < 6; i++) {
+      const response = await request.post(url + '/api/v1/auth/login', {
+        headers: { Origin: url, 'X-Forwarded-For': '192.0.2.' + (20 + i) },
+        data: { username: 'editor', password: 'incorrect' },
+      })
+      expect(response.status()).toBe(i < 5 ? 401 : 429)
+    }
   } finally {
     await stop()
   }
