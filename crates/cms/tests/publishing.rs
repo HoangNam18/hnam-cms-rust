@@ -4,9 +4,9 @@ use std::{
     net::TcpStream,
     path::Path,
     process::{Child, Command, Output, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rusqlite::Connection;
@@ -57,7 +57,10 @@ fn flag_form(flag: &str, value: &str, form: usize) -> Vec<String> {
     }
 }
 
-struct Server(Child);
+struct Server {
+    child: Child,
+    logs: Arc<Mutex<Vec<String>>>,
+}
 
 impl Server {
     fn start(db: &Path) -> (Self, String) {
@@ -81,14 +84,17 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut server = Self(child);
-        let stderr = server.0.stderr.take().unwrap();
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let logs_clone = logs.clone();
+        let mut server = Self { child, logs };
+        let stderr = server.child.stderr.take().unwrap();
         let (send, receive) = mpsc::channel();
         thread::spawn(move || {
             let mut lines = BufReader::new(stderr).lines();
             let _ = send.send(lines.next().transpose());
             for line in lines.map_while(Result::ok) {
                 eprintln!("{line}");
+                logs_clone.lock().unwrap().push(line);
             }
         });
         let line = receive
@@ -99,23 +105,60 @@ impl Server {
         let address = line.strip_prefix("Serving CMS at http://").expect(&line);
         (server, address.to_owned())
     }
+
+    fn logs(&self) -> Vec<String> {
+        self.logs.lock().unwrap().clone()
+    }
+
+    fn wait_for_log(&self, needle: &str) -> String {
+        self.wait_for_log_occurrence(needle, 1)
+    }
+
+    fn wait_for_log_occurrence(&self, needle: &str, occurrence: usize) -> String {
+        assert!(occurrence > 0, "occurrence must be at least 1");
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let logs = self.logs();
+            let mut matches = logs.iter().filter(|line| line.contains(needle));
+            if let Some(line) = matches.nth(occurrence - 1) {
+                return line.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for occurrence {occurrence} of {needle:?} in logs: {}",
+                logs.join("\n")
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
 fn request(address: &str, method: &str, path: &str) -> (String, String) {
+    request_with_headers(address, method, path, &[])
+}
+
+fn request_with_headers(
+    address: &str,
+    method: &str,
+    path: &str,
+    headers: &[&str],
+) -> (String, String) {
     let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for header in headers {
+        head.push_str(header);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    write!(stream, "{head}").unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
@@ -736,4 +779,83 @@ fn preserves_go_style_flag_values() {
         .query_row("SELECT title FROM article_revisions", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "-slug");
+}
+
+#[test]
+fn logs_requests_without_exposing_body_or_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let file = tmp.path().join("article.txt");
+    fs::write(&file, "top secret body material").unwrap();
+    let slug = "logged-article";
+    success(cli(
+        &db,
+        &[
+            "draft",
+            "--slug",
+            slug,
+            "--title",
+            "Logged Article",
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    ));
+    success(cli(&db, &["publish", "--slug", slug]));
+    let path = format!("/articles/{slug}");
+    let (server, address) = Server::start(&db);
+    let (headers, page) = get(&address, &path);
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(page.contains("top secret body material"));
+    let event = server.wait_for_log("\"route\":\"/articles/{slug}\"");
+    let method = "\"method\":\"GET\"";
+    assert!(
+        event.contains(method),
+        "expected GET method in logs: {event}"
+    );
+    assert!(
+        event.contains("\"status\":200"),
+        "expected 200 status in logs: {event}"
+    );
+    assert!(
+        event.contains("\"latency\""),
+        "expected latency in logs: {event}"
+    );
+    assert!(
+        !event.contains("top secret body material"),
+        "article body must not appear in logs: {event}"
+    );
+
+    let canary_query = "canary-query-7f3a";
+    let canary_cookie = "canary-cookie-7f3a";
+    let canary_auth = "canary-auth-7f3a";
+    let (headers, _) = request_with_headers(
+        &address,
+        "GET",
+        &format!("{path}?token={canary_query}"),
+        &[
+            &format!("Cookie: session={canary_cookie}"),
+            &format!("Authorization: Bearer {canary_auth}"),
+        ],
+    );
+    assert!(headers.starts_with("http/1.1 200"));
+    let event = server.wait_for_log_occurrence("\"route\":\"/articles/{slug}\"", 2);
+    assert!(
+        event.contains("\"status\":200"),
+        "expected 200 status in canary request log: {event}"
+    );
+    let (headers, _) = get(&address, "/missing");
+    assert!(headers.starts_with("http/1.1 404"));
+    let event = server.wait_for_log("\"route\":\"unmatched\"");
+    assert!(
+        event.contains("\"status\":404"),
+        "expected 404 status in logs: {event}"
+    );
+    let logs = server.logs().join("\n");
+    drop(server);
+    for canary in [canary_query, canary_cookie, canary_auth] {
+        assert!(
+            !logs.contains(canary),
+            "sensitive value {canary:?} must not appear in logs: {logs}"
+        );
+    }
 }
