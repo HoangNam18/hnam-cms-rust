@@ -2,7 +2,6 @@ mod admin;
 mod auth;
 mod content;
 mod editorial;
-mod import;
 mod revisions;
 mod schedules;
 mod site;
@@ -129,14 +128,6 @@ enum Command {
         #[command(subcommand)]
         action: UserCommand,
     },
-    /// Validate a Joomla export and report mapped fields, slug conflicts,
-    /// and missing media without writing article rows.
-    ImportDryRun {
-        #[arg(long, allow_hyphen_values = true)]
-        file: PathBuf,
-        #[arg(long, allow_hyphen_values = true)]
-        media_dir: Option<PathBuf>,
-    },
 }
 
 #[derive(Subcommand)]
@@ -209,7 +200,6 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "slug"
                     | "title"
                     | "file"
-                    | "media-dir"
                     | "revision"
                     | "version"
                     | "origin"
@@ -316,15 +306,6 @@ fn run(cli: Cli) -> Result<()> {
                 None,
             )?;
             println!("Published article at /articles/{slug}");
-        }
-        Command::ImportDryRun { file, media_dir } => {
-            let export = std::fs::read_to_string(&file).context("read Joomla export file")?;
-            // Read-only on purpose: a dry run must not create the database
-            // or write article rows. A missing database means no slugs
-            // exist yet.
-            let existing = content::existing_slugs(&db)?;
-            let report = import::dry_run(&export, &existing, media_dir.as_deref())?;
-            print!("{report}");
         }
         Command::Edit {
             slug,
