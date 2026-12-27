@@ -1,0 +1,53 @@
+name: Editorial browser checks
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Embedded editor in Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Rebuild the embedded UI
+        working-directory: adminui
+        run: |
+          npm ci
+          npm run build
+      - name: Verify the committed assets
+        run: |
+          git diff --exit-code --stat -- adminui/dist
+          test -z "$(git ls-files --others --exclude-standard -- adminui/dist)"
+      - name: Install Chromium
+        working-directory: adminui
+        run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+      - name: Compile the CMS
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --workspace --locked
+      - name: Verify public site behavior
+        env:
+          CMS_TEST_BIN: ./target/debug/hnam-cms-rust
+        run: python3 -m unittest discover -s tests -p 'test_public_*.py'
+      - name: Exercise the editorial workflow
+        working-directory: adminui
+        env:
+          CMS_BIN: ../target/debug/hnam-cms-rust
+        run: npm test
+      - name: Verify public publishing and draft isolation
+        run: python3 tests/acceptance.py --rust ./target/debug/hnam-cms-rust --work-dir "$RUNNER_TEMP"
+      - name: Exercise scheduled publication and the SQLite worker
+        run: python3 tests/scheduled_publication.py --producer ./target/debug/hnam-cms-rust --consumer ./target/debug/hnam-cms-rust --work-dir "$RUNNER_TEMP"
+      - name: Verify deterministic content export
+        env:
+          CMS_TEST_BIN: ./target/debug/hnam-cms-rust
+        run: python3 -m unittest discover -s tests -p test_export_json.py

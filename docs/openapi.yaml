@@ -1,0 +1,986 @@
+openapi: 3.1.0
+info:
+  title: HNAM CMS Rust HTTP API
+  version: 0.1.0
+  description: Versioned HTTP routes in the current CMS. Editorial mutations use the
+    exact configured browser origin.
+servers:
+- url: /
+security:
+- SessionCookie: []
+paths:
+  /api/v1/auth/login:
+    post:
+      operationId: signIn
+      summary: Sign in
+      parameters:
+      - $ref: '#/components/parameters/Origin'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: Sign in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          headers:
+            Set-Cookie:
+              schema: &id001
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/Media'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/auth/logout:
+    post:
+      operationId: signOut
+      summary: End any current session and clear its cookie
+      parameters:
+      - $ref: '#/components/parameters/Origin'
+      security: []
+      responses:
+        '204':
+          description: End any current session and clear its cookie
+          headers:
+            Set-Cookie:
+              schema: *id001
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/auth/me:
+    get:
+      operationId: me
+      summary: Read the signed-in account
+      responses:
+        '200':
+          description: Read the signed-in account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles:
+    get:
+      operationId: listDrafts
+      summary: List shared editorial drafts, ten per page
+      parameters:
+      - name: q
+        in: query
+        schema: *id001
+        description: Literal title filter, at most 1024 UTF-8 bytes.
+      - name: state
+        in: query
+        schema:
+          type: string
+          enum:
+          - ''
+          - draft
+          - modified
+          - published
+        description: Omit to include all states.
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          default: 1
+        description: Page number.
+      responses:
+        '200':
+          description: List shared editorial drafts, ten per page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Listing'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+    post:
+      operationId: createDraft
+      summary: Create an unpublished article
+      parameters:
+      - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDraft'
+      responses:
+        '201':
+          description: Create an unpublished article
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleCreated'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/Media'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}:
+    get:
+      operationId: articleHistory
+      summary: Read draft and revision history
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      responses:
+        '200':
+          description: Read draft and revision history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/History'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/revisions:
+    get:
+      operationId: articleRevisions
+      summary: Read draft and revision history
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      responses:
+        '200':
+          description: Read draft and revision history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/History'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/preview/{id}:
+    get:
+      operationId: previewRevision
+      summary: Render a private saved revision
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: Render a private saved revision
+          content:
+            text/html:
+              schema: *id001
+          headers:
+            X-Robots-Tag:
+              schema:
+                type: string
+                const: noindex
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/draft:
+    put:
+      operationId: editDraft
+      summary: Save an updated draft with the expected lock version
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditDraft'
+      responses:
+        '204':
+          description: Save an updated draft with the expected lock version
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/Media'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/duplicate:
+    post:
+      operationId: duplicateRevision
+      summary: Copy a chosen article revision into a new unpublished article
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                slug:
+                  $ref: '#/components/schemas/Slug'
+                revision:
+                  type: integer
+                  minimum: 1
+              required: [slug, revision]
+              additionalProperties: false
+      responses:
+        '201':
+          description: Created an independent draft with version 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArticleCreated'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/Media'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/publish:
+    post:
+      operationId: publish
+      summary: Publish the reviewed draft as Publisher or Administrator
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Publication'
+      responses:
+        '204':
+          description: Publish the reviewed draft as Publisher or Administrator
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/Media'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/unpublish:
+    post:
+      operationId: unpublish
+      summary: Withdraw a public revision as Publisher or Administrator
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Publication'
+      responses:
+        '204':
+          description: Withdraw a public revision as Publisher or Administrator
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/Media'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/schedule:
+    get:
+      operationId: scheduleStatus
+      summary: Read the latest job, or null when absent
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      responses:
+        '200':
+          description: Read the latest job, or null when absent
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/Schedule'
+                - type: 'null'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/Internal'
+    put:
+      operationId: schedulePublication
+      summary: Schedule a reviewed draft as Publisher or Administrator
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleRequest'
+      responses:
+        '200':
+          description: Schedule a reviewed draft as Publisher or Administrator
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/Media'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/articles/{slug}/schedule/{id}:
+    delete:
+      operationId: cancelSchedule
+      summary: Cancel the active job as Publisher or Administrator
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+      - $ref: '#/components/parameters/ID'
+      - $ref: '#/components/parameters/Origin'
+      responses:
+        '204':
+          description: Cancel the active job as Publisher or Administrator
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/public/articles:
+    get:
+      operationId: listPublic
+      summary: Read published articles
+      security: []
+      responses:
+        '200':
+          description: Published content
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PublicSummary'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-cache
+        '500':
+          description: Public content could not be loaded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                internal:
+                  value:
+                    error: internal server error
+  /api/v1/public/articles/{slug}:
+    get:
+      operationId: readPublic
+      summary: Read published articles
+      security: []
+      responses:
+        '200':
+          description: Published content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicArticle'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-cache
+        '500':
+          description: Public content could not be loaded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                internal:
+                  value:
+                    error: internal server error
+        '404':
+          description: No published article with this slug.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                missing:
+                  value:
+                    error: article not found
+      parameters:
+      - $ref: '#/components/parameters/Slug'
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: hnam_session
+  parameters:
+    Slug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Slug'
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: &id002
+        type: integer
+        minimum: 1
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: The exact configured browser origin, with no path or trailing slash.
+      schema:
+        type: string
+  responses:
+    Invalid:
+      description: The request parameters or body are invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            invalid:
+              value:
+                error: invalid_input
+    Unauthorized:
+      description: An active editorial session is required, or the credentials were
+        rejected.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            session:
+              value:
+                error: authentication_required
+    Forbidden:
+      description: The browser origin or editorial role does not permit this action.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            role:
+              value:
+                error: permission_denied
+            origin:
+              value:
+                error: origin_forbidden
+    Missing:
+      description: The requested article or revision does not exist.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            missing:
+              value:
+                error: not_found
+    Conflict:
+      description: The slug is in use or the supplied version, revision or job is
+        stale. Reload the current state before retrying.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            stale:
+              value:
+                error: conflict
+    Media:
+      description: Send Content-Type application/json.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            json:
+              value:
+                error: json_required
+    Throttled:
+      description: Too many sign-in attempts or the password verifier is busy.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            busy:
+              value:
+                error: rate_limited
+      headers:
+        Retry-After:
+          schema: *id002
+    Internal:
+      description: The server could not complete the operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            internal:
+              value:
+                error: internal_error
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+      - error
+    Account:
+      type: object
+      properties:
+        id: &id004
+          type: integer
+          minimum: 1
+        username: &id003
+          type: string
+        role:
+          type: string
+          enum:
+          - editor
+          - publisher
+          - administrator
+      required:
+      - id
+      - username
+      - role
+    Credentials:
+      type: object
+      properties:
+        username: *id003
+        password:
+          type: string
+          format: password
+      required:
+      - username
+      - password
+      additionalProperties: false
+    ArticleCreated:
+      type: object
+      properties:
+        slug:
+          $ref: '#/components/schemas/Slug'
+      required:
+      - slug
+    Slug:
+      type: string
+      pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+      maxLength: 120
+    Run:
+      type: object
+      properties:
+        text: *id003
+        bold:
+          type: boolean
+        italic:
+          type: boolean
+        code:
+          type: boolean
+        href: *id003
+      required:
+      - text
+      additionalProperties: false
+    Blocks:
+      type:
+      - array
+      - 'null'
+      items:
+        type: object
+        properties:
+          kind:
+            type: string
+            enum:
+            - paragraph
+            - heading
+            - bullet
+            - blockquote
+            - ordered
+            - divider
+            - code
+          level:
+            enum: [2, 3, null]
+            description: A heading with no level uses level 2.
+          language:
+            type: string
+            pattern: '^([A-Za-z0-9][A-Za-z0-9_+-]{0,31})?$'
+            description: Optional code-block language identifier.
+          runs:
+            type: array
+            items:
+              $ref: '#/components/schemas/Run'
+        required:
+        - kind
+        - runs
+        additionalProperties: false
+        allOf:
+        - if:
+            properties:
+              kind:
+                const: heading
+          else:
+            properties:
+              level: {const: null}
+        - if:
+            properties:
+              kind:
+                const: divider
+          then:
+            properties:
+              runs:
+                maxItems: 0
+        - if:
+            properties:
+              kind:
+                const: code
+          then:
+            properties:
+              runs:
+                maxItems: 1
+                description: A single unformatted run of up to 64 KiB in UTF-8.
+                items:
+                  properties:
+                    href: {const: ''}
+                    bold: {const: false}
+                    italic: {const: false}
+                    code: {const: false}
+          else:
+            properties:
+              language: {const: ''}
+    CreateDraft:
+      type: object
+      properties:
+        slug:
+          $ref: '#/components/schemas/Slug'
+        title: &id005
+          type: string
+          minLength: 1
+          maxLength: 200
+        body: &id006
+          type: string
+          minLength: 1
+        blocks: &id007
+          $ref: '#/components/schemas/Blocks'
+      required:
+      - slug
+      - title
+      - body
+      additionalProperties: false
+    EditDraft:
+      type: object
+      properties:
+        version: *id004
+        title: *id005
+        body: *id006
+        blocks: *id007
+      required:
+      - version
+      - title
+      - body
+      additionalProperties: false
+    Publication:
+      type: object
+      properties:
+        revision: *id004
+        version: *id004
+      required:
+      - revision
+      - version
+      additionalProperties: false
+    ScheduleRequest:
+      type: object
+      properties:
+        revision: *id004
+        version: *id004
+        run_at:
+          type: string
+          format: date-time
+      required:
+      - revision
+      - version
+      - run_at
+      additionalProperties: false
+    Schedule:
+      type: object
+      properties:
+        id: *id004
+        revision: *id004
+        due_at:
+          type: integer
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - published
+          - canceled
+          - conflict
+          - forbidden
+          - failed
+        attempts:
+          type: integer
+          minimum: 0
+        last_error:
+          type:
+          - string
+          - 'null'
+      required:
+      - id
+      - revision
+      - due_at
+      - status
+      - attempts
+      - last_error
+    History:
+      type: object
+      properties:
+        lock_version: *id004
+        draft_revision_id: *id004
+        published_revision_id:
+          type:
+          - integer
+          - 'null'
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Revision'
+      required:
+      - lock_version
+      - draft_revision_id
+      - published_revision_id
+      - revisions
+    Revision:
+      type: object
+      properties:
+        id: *id004
+        title: *id003
+        body: *id003
+        created_at:
+          type:
+          - integer
+          - 'null'
+        author:
+          type:
+          - string
+          - 'null'
+        blocks:
+          $ref: '#/components/schemas/Blocks'
+      required:
+      - id
+      - title
+      - body
+      - created_at
+      - author
+      - blocks
+    Listing:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ListItem'
+        total:
+          type: integer
+          minimum: 0
+      required:
+      - items
+      - total
+    ListItem:
+      type: object
+      properties:
+        slug: *id003
+        title: *id003
+        revision: *id004
+        created_at:
+          type:
+          - integer
+          - 'null'
+        author:
+          type:
+          - string
+          - 'null'
+        state:
+          type: string
+          enum:
+          - draft
+          - modified
+          - published
+      required:
+      - slug
+      - title
+      - revision
+      - created_at
+      - author
+      - state
+    PublicSummary:
+      type: object
+      properties:
+        slug: &id008
+          type: string
+        title: *id008
+        published_at: &id009
+          type: integer
+      required:
+      - slug
+      - title
+      - published_at
+    PublicArticle:
+      type: object
+      properties:
+        slug: *id008
+        title: *id008
+        published_at: *id009
+        body: *id008
+      required:
+      - slug
+      - title
+      - published_at
+      - body

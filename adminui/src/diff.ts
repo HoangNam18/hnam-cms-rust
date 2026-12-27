@@ -14,7 +14,7 @@ function lines(rev: Revision): Line[] {
 
 function format(line: Line) {
   if (!line.block) return ''
-  if (line.block.kind === 'paragraph' && line.block.runs.every((run) => !run.bold && !run.href))
+  if (line.block.kind === 'paragraph' && line.block.runs.every((run) => !run.bold && !run.italic && !run.code && !run.href))
     return ''
   return JSON.stringify(line.block)
 }
