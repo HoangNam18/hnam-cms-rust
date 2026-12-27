@@ -319,7 +319,11 @@ pub fn dry_run(
                 }
             },
             None => {
-                push_error("alias", RowErrorKind::Invalid, "alias is required".to_owned());
+                push_error(
+                    "alias",
+                    RowErrorKind::Invalid,
+                    "alias is required".to_owned(),
+                );
                 None
             }
         };
@@ -333,7 +337,11 @@ pub fn dry_run(
                 }
             },
             None => {
-                push_error("title", RowErrorKind::Invalid, "title is required".to_owned());
+                push_error(
+                    "title",
+                    RowErrorKind::Invalid,
+                    "title is required".to_owned(),
+                );
                 None
             }
         };

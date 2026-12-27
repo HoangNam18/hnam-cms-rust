@@ -5,6 +5,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 
 use crate::{auth::ClientError, revisions::append_revision};
 
+mod archive;
+pub use archive::list_published_between;
+
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -175,7 +178,10 @@ impl std::fmt::Display for BodyError {
         match self {
             BodyError::Empty => write!(f, "body must not be empty"),
             BodyError::TooLong { bytes, max } => {
-                write!(f, "body must be at most {max} bytes of UTF-8 text (got {bytes})")
+                write!(
+                    f,
+                    "body must be at most {max} bytes of UTF-8 text (got {bytes})"
+                )
             }
         }
     }
@@ -225,6 +231,26 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<ArticleSummary> {
     })
 }
 
+pub struct SqliteReader(pub std::path::PathBuf);
+
+impl crate::storage::ArticleReader for SqliteReader {
+    fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>> {
+        list_published_between(&self.0, start, end)
+    }
+
+    fn list_published(&self) -> Result<Vec<ArticleSummary>> {
+        list_published(&self.0)
+    }
+
+    fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>> {
+        list_published_index(&self.0)
+    }
+
+    fn get_published(&self, slug: &str) -> Result<Option<Article>> {
+        get_published(&self.0, slug)
+    }
+}
+
 pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = connection.prepare(
@@ -265,4 +291,31 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
             },
         )
         .optional()?)
+}
+
+/// Read only the first part of each published body for the public index.
+pub fn list_published_index(path: &Path) -> Result<Vec<(ArticleSummary, String)>> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = connection.prepare(
+        "SELECT a.slug, r.title, a.published_at, substr(r.body, 1, 512)
+         FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug",
+    )?;
+    Ok(query
+        .query_map([], |row| {
+            let body: String = row.get(3)?;
+            Ok((summary(row)?, excerpt(&body)))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn excerpt(body: &str) -> String {
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(159).collect();
+    if chars.nth(1).is_some() {
+        format!("{}…", prefix.trim_end())
+    } else {
+        text
+    }
 }

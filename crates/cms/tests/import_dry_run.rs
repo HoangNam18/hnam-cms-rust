@@ -96,7 +96,7 @@ fn dry_run_reports_conflicts_and_missing_media_without_writing_rows() {
     assert!(stdout.contains("Missing media: 1"), "{stdout}");
     assert!(stdout.contains("Unchecked media: 0"), "{stdout}");
     assert!(
-        stdout.contains("row 1 (id 1) images.image_intro: present.jpg") == false,
+        !stdout.contains("row 1 (id 1) images.image_intro: present.jpg"),
         "present.jpg must not be reported as missing:\n{stdout}"
     );
     assert!(stdout.contains("row 4 (id 4) alias:"), "{stdout}");
