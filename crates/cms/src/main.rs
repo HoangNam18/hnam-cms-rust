@@ -6,6 +6,7 @@ mod revisions;
 mod schedules;
 mod site;
 mod sitemap;
+mod storage;
 
 use std::{
     env,
@@ -25,6 +26,9 @@ mod input_properties;
 #[derive(Parser)]
 #[command(version, about = "Self-hosted CMS for publishing articles")]
 struct Cli {
+    /// Storage adapter for the database path.
+    #[arg(long, default_value = "sqlite")]
+    db_driver: String,
     #[arg(long, allow_hyphen_values = true, default_value = "cms.db")]
     db: PathBuf,
     #[command(subcommand)]
@@ -225,6 +229,7 @@ fn read_body(path: &Path) -> Result<String> {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    ensure!(cli.db_driver == "sqlite", "unsupported database driver");
     let db = std::path::absolute(&cli.db).context("resolve SQLite path")?;
     match cli.command {
         Command::Locales { default, enabled } => {
