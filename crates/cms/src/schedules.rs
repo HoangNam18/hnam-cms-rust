@@ -1,3 +1,4 @@
+use crate::storage::{JobClaim, JobStore};
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Result, ensure};
@@ -83,36 +84,55 @@ pub fn cancel(db: &mut Connection, slug: &str, session: &str, id: i64) -> Result
 const DUE: &str = "SELECT id FROM publication_jobs WHERE (status='pending' AND available_at<=?1) OR (status='running' AND lease_until<=?1) ORDER BY available_at,id LIMIT 1";
 const MAX_ATTEMPTS: i64 = 5;
 
-fn run_job(db: &mut Connection, clock: fn() -> Result<i64>) -> Result<bool> {
-    let time = clock()?;
-    let Some(id) = db
-        .query_row(DUE, [time], |r| r.get::<_, i64>(0))
-        .optional()?
-    else {
+fn run_job(db: &mut impl JobStore, clock: fn() -> Result<i64>) -> Result<bool> {
+    let Some(claim) = db.claim_due(clock()?)? else {
         return Ok(false);
     };
-    let claim:Option<(String,i64)>=db.query_row("UPDATE publication_jobs SET status='running',attempts=attempts+1,lease_token=lower(hex(randomblob(16))),lease_until=?2+60 WHERE id=?1 AND ((status='pending' AND available_at<=?2) OR (status='running' AND lease_until<=?2)) RETURNING lease_token,attempts",
-        params![id,time],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    let Some((token, attempts)) = claim else {
-        return Ok(false);
-    };
-    if let Err(error) = execute_job(db, id, &token, clock) {
-        let transient = error
-            .downcast_ref::<rusqlite::Error>()
-            .and_then(rusqlite::Error::sqlite_error_code)
-            .is_some_and(|code| {
-                matches!(code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-            });
-        let (status, reason, delay) = match (transient, attempts < MAX_ATTEMPTS) {
-            (true, true) => ("pending", "storage_busy", 1_i64 << attempts),
-            (true, false) => ("failed", "storage_busy", 0),
-            _ => ("failed", "execution_failed", 0),
-        };
-        db.execute("UPDATE publication_jobs SET status=?1,last_error=?2,available_at=?3,lease_token=NULL,lease_until=NULL WHERE id=?4 AND lease_token=?5",
-            params![status,reason,clock()?+delay,id,token])?;
-        return Err(error.context(format!("publication job {id}")));
-    }
+    db.process_claim(claim, clock)?;
     Ok(true)
+}
+
+impl JobStore for Connection {
+    fn claim_due(&mut self, time: i64) -> Result<Option<JobClaim>> {
+        let Some(id) = self
+            .query_row(DUE, [time], |r| r.get::<_, i64>(0))
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let claim:Option<(String,i64)>=self.query_row("UPDATE publication_jobs SET status='running',attempts=attempts+1,lease_token=lower(hex(randomblob(16))),lease_until=?2+60 WHERE id=?1 AND ((status='pending' AND available_at<=?2) OR (status='running' AND lease_until<=?2)) RETURNING lease_token,attempts",
+        params![id,time],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        Ok(claim.map(|(token, attempts)| JobClaim {
+            id,
+            token,
+            attempts,
+        }))
+    }
+
+    fn process_claim(&mut self, claim: JobClaim, clock: fn() -> Result<i64>) -> Result<()> {
+        let JobClaim {
+            id,
+            token,
+            attempts,
+        } = claim;
+        if let Err(error) = execute_job(self, id, &token, clock) {
+            let transient = error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                .is_some_and(|code| {
+                    matches!(code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                });
+            let (status, reason, delay) = match (transient, attempts < MAX_ATTEMPTS) {
+                (true, true) => ("pending", "storage_busy", 1_i64 << attempts),
+                (true, false) => ("failed", "storage_busy", 0),
+                _ => ("failed", "execution_failed", 0),
+            };
+            self.execute("UPDATE publication_jobs SET status=?1,last_error=?2,available_at=?3,lease_token=NULL,lease_until=NULL WHERE id=?4 AND lease_token=?5",
+            params![status,reason,clock()?+delay,id,token])?;
+            return Err(error.context(format!("publication job {id}")));
+        }
+        Ok(())
+    }
 }
 
 struct ClaimedJob {

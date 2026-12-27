@@ -21,7 +21,7 @@ use crate::{
 const PAGE: &str = "page.html";
 
 struct Site {
-    db: PathBuf,
+    articles: Arc<dyn crate::storage::ArticleReader>,
     templates: Environment<'static>,
     origin: Option<String>,
 }
@@ -36,6 +36,7 @@ struct Summary {
     title: String,
     day: String,
     date_label: String,
+    excerpt: String,
 }
 
 impl TryFrom<ArticleSummary> for Summary {
@@ -49,6 +50,7 @@ impl TryFrom<ArticleSummary> for Summary {
             title: article.title,
             day: date.format("%Y-%m-%d").to_string(),
             date_label: date.format("%d/%m/%Y").to_string(),
+            excerpt: String::new(),
         })
     }
 }
@@ -145,11 +147,13 @@ pub async fn serve(
         )
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
+        .route("/archive/{year}", get(archive_year))
+        .route("/archive/{year}/{month}", get(archive_month))
         .route("/sitemap.xml", get(sitemap))
         .route("/api/v1/public/articles", get(public_api_index))
         .route("/api/v1/public/articles/{slug}", get(public_api_article))
         .with_state(Arc::new(Site {
-            db: db.clone(),
+            articles: Arc::new(content::SqliteReader(db.clone())),
             templates,
             origin: canonical_origin,
         }));
@@ -215,11 +219,16 @@ pub(crate) async fn shutdown() {
 }
 
 async fn index(State(site): State<Arc<Site>>) -> Response {
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        content::list_published(&db)?
+        articles
+            .list_published_index()?
             .into_iter()
-            .map(Summary::try_from)
+            .map(|(article, excerpt)| {
+                let mut summary = Summary::try_from(article)?;
+                summary.excerpt = excerpt;
+                Ok(summary)
+            })
             .collect::<Result<Vec<_>>>()
     })
     .await
@@ -231,8 +240,8 @@ async fn index(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => match (
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
@@ -249,7 +258,7 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
-            "404 page not found\n",
+            Html(include_str!("not-found.html")),
         )
             .into_response(),
         Ok(Err(error)) => server_error(error),
@@ -269,9 +278,9 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
         )
             .into_response();
     };
-    let db = site.db.clone();
+    let articles = site.articles.clone();
     match spawn_blocking(move || {
-        let articles = content::list_published(&db)?;
+        let articles = articles.list_published()?;
         crate::sitemap::render(&origin, &articles)
     })
     .await
@@ -291,8 +300,8 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::list_published(&db)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.list_published()).await {
         Ok(Ok(articles)) => {
             let articles: Vec<ApiSummary> = articles.into_iter().map(ApiSummary::from).collect();
             ([(header::CACHE_CONTROL, "no-cache")], Json(articles)).into_response()
@@ -303,8 +312,8 @@ async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn public_api_article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Response {
-    let db = site.db.clone();
-    match spawn_blocking(move || content::get_published(&db, &slug)).await {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.get_published(&slug)).await {
         Ok(Ok(Some(article))) => (
             [(header::CACHE_CONTROL, "no-cache")],
             Json(ApiArticle::from(article)),
@@ -397,4 +406,61 @@ pub fn preview(article: editorial::Preview) -> Response {
         Ok(html)=>([(header::CONTENT_SECURITY_POLICY.as_str(),"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox"),("x-robots-tag","noindex")],Html(html)).into_response(),
         Err(error)=>server_error(error),
     }
+}
+
+async fn archive_year(State(site): State<Arc<Site>>, Path(year): Path<String>) -> Response {
+    archive(site, year, None).await
+}
+
+async fn archive_month(
+    State(site): State<Arc<Site>>,
+    Path((year, month)): Path<(String, String)>,
+) -> Response {
+    archive(site, year, Some(month)).await
+}
+
+async fn archive(site: Arc<Site>, year: String, month: Option<String>) -> Response {
+    let Some((lo, hi, period)) = archive_bounds(&year, month.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let articles = site.articles.clone();
+    match spawn_blocking(move || {
+        articles
+            .list_published_between(lo, hi)?
+            .into_iter()
+            .map(Summary::try_from)
+            .collect::<Result<Vec<_>>>()
+    })
+    .await
+    {
+        Ok(Ok(articles)) => render(
+            &site,
+            context! {title => format!("Lưu trữ · {period}"), articles},
+        ),
+        Ok(Err(error)) => server_error(error),
+        Err(error) => server_error(error),
+    }
+}
+
+fn archive_bounds(year: &str, month: Option<&str>) -> Option<(i64, i64, String)> {
+    use chrono::{Months, NaiveDate};
+
+    if year.len() != 4 || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let year_number: i32 = year.parse().ok()?;
+    if year_number == 0 {
+        return None;
+    }
+    let (first, duration, label) = match month {
+        Some(month) if month.len() == 2 && month.bytes().all(|byte| byte.is_ascii_digit()) => {
+            (month.parse().ok()?, 1, format!("{year}-{month}"))
+        }
+        Some(_) => return None,
+        None => (1, 12, year.to_owned()),
+    };
+    let start = NaiveDate::from_ymd_opt(year_number, first, 1)?;
+    let end = start.checked_add_months(Months::new(duration))?;
+    let timestamp = |date: NaiveDate| Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp());
+    Some((timestamp(start)?, timestamp(end)?, label))
 }
