@@ -27,7 +27,7 @@ def seed(db, size):
           CASE WHEN i%7=0 THEN 'common body' ELSE 'Other text' END,
           CASE WHEN i%5<>0 THEN 1700000000+i/4 END
         FROM ids""", (size,))
-    for migration in ("revisions", "auth", "editorial", "withdrawals", "schedules"):
+    for migration in ("revisions", "auth", "editorial", "withdrawals", "schedules", "translations"):
         db.executescript((CONTENT / (migration + ".sql")).read_text())
     # A private revision on an already published article must never be selected.
     db.execute("""INSERT INTO article_revisions(article_id,title,body)
@@ -38,7 +38,7 @@ def seed(db, size):
 
 def sources(folder):
     source = (CONTENT / "content.rs").read_text()
-    query = re.search(r'SELECT a\.slug, r\.title, a\.published_at\s+FROM articles a '
+    query = re.search(r'SELECT a\.slug, r\.title, a\.published_at, a\.language, a\.translation_id\s+FROM articles a '
                       r'JOIN article_revisions r ON r\.id = a\.published_revision_id\s+'
                       r'WHERE a\.published_revision_id IS NOT NULL ORDER BY a\.published_at DESC, a\.slug(?=[`"])',
                       source)
