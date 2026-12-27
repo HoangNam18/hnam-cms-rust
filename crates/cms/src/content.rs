@@ -65,7 +65,11 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
     let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current == SCHEMA_VERSION && has_translation_columns(&connection)? {
+    if current == SCHEMA_VERSION && has_translation_columns(&connection)?
+        && connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='articles_default_translation')",
+            [], |row| row.get::<_,bool>(0),
+        )? {
         return Ok(connection);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -97,6 +101,16 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     if !has_translation_columns(&transaction)? {
         transaction.execute_batch(include_str!("translations.sql"))?;
     }
+    // The Go adapter and pre-translation clients insert only the slug.
+    // Keep their rows distinct under the (translation_id, language) index.
+    transaction.execute_batch(
+        "UPDATE articles SET translation_id = slug WHERE translation_id = '';
+         CREATE TRIGGER IF NOT EXISTS articles_default_translation
+         AFTER INSERT ON articles WHEN NEW.translation_id = ''
+         BEGIN
+             UPDATE articles SET translation_id = NEW.slug WHERE id = NEW.id;
+         END;",
+    )?;
     transaction.commit()?;
     Ok(connection)
 }
@@ -462,4 +476,25 @@ mod tests {
         assert_eq!(article.summary.translation_id, "hello");
         assert_eq!(article.summary.language, DEFAULT_LANGUAGE);
     }
+}
+
+#[test]
+fn slug_only_writers_keep_distinct_translation_ids() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("legacy.db");
+    let conn = open_for_write(&db)?;
+    conn.execute_batch(
+        "DROP TRIGGER articles_default_translation;
+         INSERT INTO articles (slug) VALUES ('prior');",
+    )?;
+    drop(conn);
+    let conn = open_for_write(&db)?;
+    conn.execute_batch("INSERT INTO articles (slug) VALUES ('one'), ('two');")?;
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM articles WHERE translation_id = slug AND language = 'vi'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 3);
+    Ok(())
 }
