@@ -7,6 +7,7 @@ use anyhow::Result;
 pub trait ArticleReader: Send + Sync {
     fn published_translations(&self, slug: &str) -> Result<Vec<ArticleSummary>>;
     fn find_counterpart(&self, slug: &str, language: &str) -> Result<Option<Article>>;
+    fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>>;
     fn list_published(&self) -> Result<Vec<ArticleSummary>>;
     fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>>;
     fn get_published(&self, slug: &str) -> Result<Option<Article>>;

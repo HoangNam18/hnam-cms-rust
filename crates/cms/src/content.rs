@@ -5,6 +5,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 
 use crate::{auth::ClientError, revisions::append_revision};
 
+mod archive;
+pub use archive::list_published_between;
+
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 pub const DEFAULT_LANGUAGE: &str = "vi";
 const SCHEMA_VERSION: i64 = 6;
@@ -258,6 +261,10 @@ impl crate::storage::ArticleReader for SqliteReader {
     fn find_counterpart(&self, slug: &str, language: &str) -> Result<Option<Article>> {
         find_counterpart(&self.0, slug, language)
     }
+    fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>> {
+        list_published_between(&self.0, start, end)
+    }
+
     fn list_published(&self) -> Result<Vec<ArticleSummary>> {
         list_published(&self.0)
     }
