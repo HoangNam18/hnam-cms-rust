@@ -1,4 +1,4 @@
-use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -110,7 +110,7 @@ pub async fn serve(
     let checkpoint_db = db.clone();
     fmt()
         .json()
-        .with_writer(io::stderr)
+        .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::new("info"))
         .init();
     let mut templates = Environment::new();
@@ -164,10 +164,9 @@ pub async fn serve(
             templates,
             origin: canonical_origin,
         }));
-    let app = app
-        .merge(crate::admin::routes(db, address, origin)?)
-        .layer(middleware::from_fn(log_requests));
+    let app = app.merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
+    let app = app.layer(middleware::from_fn(log_requests));
     let (stopping, stopped) = tokio::sync::oneshot::channel();
     let (app, _metrics) = match metrics_addr {
         Some(address) => (
@@ -218,7 +217,7 @@ async fn log_requests(request: Request, next: middleware::Next) -> Response {
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_owned())
         .unwrap_or_else(|| "unmatched".to_owned());
-    let start = Instant::now();
+    let start = std::time::Instant::now();
     let response = next.run(request).await;
     let latency = start.elapsed();
     tracing::info!(
