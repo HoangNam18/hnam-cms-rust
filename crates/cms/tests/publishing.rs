@@ -713,22 +713,17 @@ fn losing_database_access_fails_readiness_but_not_liveness() {
 fn readiness_requires_required_tables_but_liveness_does_not() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");
-    let initialized = tmp.path().join("initialized.db");
-    {
-        let (_server, address) = Server::start(&db);
-        // An initialized database at the supported schema version is ready.
-        let (headers, body) = get(&address, "/readyz");
-        assert!(headers.starts_with("http/1.1 200"), "{headers}");
-        assert_eq!(body, "ready\n");
-        fs::copy(&db, &initialized).unwrap();
-    }
-    let damaged = tmp.path().join("damaged.db");
-    fs::copy(&initialized, &damaged).unwrap();
-    {
-        let connection = Connection::open(&damaged).unwrap();
-        connection.execute_batch("DROP TABLE articles").unwrap();
-    }
-    let (_server, address) = Server::start(&damaged);
+    let (_server, address) = Server::start(&db);
+    let (headers, body) = get(&address, "/readyz");
+    assert!(headers.starts_with("http/1.1 200"), "{headers}");
+    assert_eq!(body, "ready\n");
+
+    // Damage the disposable database after startup. Copying only the main
+    // file can lose committed schema changes still present in the WAL.
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("DROP TABLE articles")
+        .unwrap();
     let (headers, body) = get(&address, "/healthz");
     assert!(headers.starts_with("http/1.1 200"), "{headers}");
     assert_eq!(body, "ok\n");
