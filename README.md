@@ -62,6 +62,8 @@ cargo run --locked -- --db "$demo_dir/cms.db" serve
 
 Open [the published article](http://127.0.0.1:8098/articles/hello). The server binds to loopback by default. A new draft appears on the public site when it is published.
 
+`GET /healthz` answers `ok` while the process is running. `GET /readyz` answers `ready` only while the SQLite database can be opened and queried at the supported schema version; it answers `503 not ready` otherwise, while `/healthz` stays healthy.
+
 ## Hand off a database from HNAM CMS for Go
 
 Rust and Go share the same version 1 SQLite schema, so Rust can work with a database created by the Go CLI. Stop the Go process before copying so no write is in flight, and keep the copy separate from the original:
@@ -168,6 +170,16 @@ cargo run --locked -- --db /tmp/hnam-b/cms.db serve --addr 127.0.0.1:8099
 
 The first instance uses the database `/tmp/hnam-a/cms.db` and serves http://127.0.0.1:8098. The second uses `/tmp/hnam-b/cms.db` and serves http://127.0.0.1:8099. Drafts and published articles created with `--db /tmp/hnam-a/cms.db` do not appear on the second site, and vice versa. Stop each server with Ctrl-C.
 
+## Benchmarks
+
+The `lookup` benchmark builds a deterministic SQLite fixture with mixed published and draft articles, then times published article detail lookups and the public listing. It prints the fixture size and per-query latency (mean, p50, p95) so the same run can be repeated on another machine:
+
+```sh
+cargo bench --bench lookup --locked
+```
+
+Use `CMS_BENCH_ARTICLES`, `CMS_BENCH_DETAIL_ITERATIONS`, and `CMS_BENCH_LIST_ITERATIONS` to change the fixture size or sample count. The fixture seed and row contents are fixed.
+
 ## Preview a Joomla import
 
 To preview importing articles from a Joomla export, run a dry run. The export is a JSON array of objects with Joomla content fields (`id`, `alias`, `title`, `introtext`, `fulltext`, `state`, `created`, and `images`). The report lists the mapped CMS fields, slug conflicts (rows repeating a slug or matching a slug already in the database), media files that are missing under `--media-dir` (reported as unchecked when no media directory is supplied), and per-row validation errors. A dry run writes no article rows and does not create the database.
@@ -176,6 +188,7 @@ To preview importing articles from a Joomla export, run a dry run. The export is
 cargo run --locked -- --db "$demo_dir/cms.db" import-dry-run \
   --file "$demo_dir/joomla-export.json" --media-dir "$demo_dir/media"
 ```
+
 ## Edit in a browser
 
 Create an account with the [editorial guide](docs/editorial-api.md) using the same database as the server. Open [the editor](http://127.0.0.1:8098/admin/) and sign in. The executable includes the web interface and serves it locally.
