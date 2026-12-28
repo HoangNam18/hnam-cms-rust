@@ -28,6 +28,10 @@ use crate::{
     revisions, site,
 };
 
+mod proxy;
+mod review_notes;
+pub(crate) use proxy::TrustedProxy;
+
 struct Attempt {
     expires: Instant,
     count: u8,
@@ -42,6 +46,7 @@ struct Admin {
     secure: bool,
     slots: Arc<Semaphore>,
     attempts: LoginAttempts,
+    proxies: Vec<TrustedProxy>,
 }
 
 fn loopback(host: &str) -> bool {
@@ -52,7 +57,12 @@ fn loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<Router> {
+pub fn routes(
+    db: PathBuf,
+    address: SocketAddr,
+    origin: Option<&str>,
+    proxies: Vec<TrustedProxy>,
+) -> Result<Router> {
     let (origins, secure) = if let Some(origin) = origin {
         let uri: Uri = origin.parse()?;
         let valid = match (uri.scheme_str(), uri.authority()) {
@@ -85,6 +95,7 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         secure,
         slots: Arc::new(Semaphore::new(2)),
         attempts: LoginAttempts::default(),
+        proxies,
     });
     Ok(Router::new()
         .route("/api/v1/auth/login", post(dispatch))
@@ -94,7 +105,12 @@ pub fn routes(db: PathBuf, address: SocketAddr, origin: Option<&str>) -> Result<
         .route("/api/v1/articles/{slug}/preview/{id}", get(dispatch))
         .route("/api/v1/articles/{slug}", get(dispatch))
         .route("/api/v1/articles/{slug}/revisions", get(dispatch))
+        .route(
+            "/api/v1/articles/{slug}/revisions/{id}/notes",
+            get(dispatch).post(dispatch),
+        )
         .route("/api/v1/articles/{slug}/draft", put(dispatch))
+        .route("/api/v1/articles/{slug}/featured", put(dispatch))
         .route("/api/v1/articles/{slug}/duplicate", post(dispatch))
         .route(
             "/api/v1/articles/{slug}/schedule",
@@ -306,6 +322,7 @@ struct Draft {
     title: String,
     body: String,
     blocks: Option<Vec<editorial::Block>>,
+    meta_description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -321,6 +338,7 @@ struct Edit {
     title: String,
     body: String,
     blocks: Option<Vec<editorial::Block>>,
+    meta_description: Option<String>,
     version: i64,
 }
 
@@ -348,7 +366,8 @@ async fn dispatch(
 ) -> Response {
     let token = cookie(request.headers());
     if matched.as_str() == "/api/v1/auth/login" {
-        return login(&admin, client.ip(), token, request).await;
+        let client_ip = proxy::login_address(client.ip(), request.headers(), &admin.proxies);
+        return login(&admin, client_ip, token, request).await;
     }
     if matched.as_str() == "/api/v1/auth/logout" {
         return match run(&admin, move |db| auth::logout(db, &token)).await {
@@ -366,6 +385,28 @@ async fn dispatch(
     }
     let slug = params.remove("slug").unwrap_or_default();
     match matched.as_str() {
+        "/api/v1/articles/{slug}/revisions/{id}/notes" => {
+            review_notes::dispatch(&admin, slug, params.get("id"), token, request).await
+        }
+        "/api/v1/articles/{slug}/featured" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                featured: bool,
+            }
+            let input: Input = match decode(request, 1024).await {
+                Ok(input) => input,
+                Err(error) => return error,
+            };
+            match run(&admin, move |db| {
+                content::features::set_featured(db, &slug, &token, input.featured)
+            })
+            .await
+            {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(error) => response_error(error),
+            }
+        }
         "/api/v1/articles" if request.method() != Method::POST => {
             let Ok(Query(filter)) = Query::<editorial::Filter>::try_from_uri(request.uri()) else {
                 return failure(StatusCode::BAD_REQUEST, "invalid_input");
@@ -402,6 +443,7 @@ async fn dispatch(
                     Metadata {
                         author: Some(user.id),
                         blocks: input.blocks,
+                        meta_description: input.meta_description,
                     },
                 )?;
                 Ok(input.slug)
@@ -436,6 +478,7 @@ async fn dispatch(
                     Metadata {
                         author: Some(user.id),
                         blocks: revision.blocks,
+                        meta_description: revision.meta_description,
                     },
                 )?;
                 Ok(input.slug)
@@ -464,6 +507,7 @@ async fn dispatch(
                     Metadata {
                         author: Some(user.id),
                         blocks: input.blocks,
+                        meta_description: input.meta_description,
                     },
                 )
             })
