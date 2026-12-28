@@ -108,7 +108,7 @@ struct ApiError {
     error: &'static str,
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     db: PathBuf,
     addr: &str,
     origin: Option<&str>,
