@@ -26,3 +26,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "json"] }
 
 tempfile = "3"
+
+[[bench]]
+name = "lookup"
+harness = false
