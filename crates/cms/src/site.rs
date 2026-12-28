@@ -3,8 +3,9 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{MatchedPath, Path, Request, State},
     http::{StatusCode, header},
+    middleware,
     response::{Html, IntoResponse, Response},
     routing::get,
 };
@@ -12,11 +13,14 @@ use chrono::DateTime;
 use minijinja::{Environment, context};
 use serde::Serialize;
 use tokio::{net::TcpListener, task::spawn_blocking};
+use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
     content::{self, ArticleSummary},
     editorial,
 };
+
+mod etag;
 
 const PAGE: &str = "page.html";
 
@@ -106,6 +110,11 @@ pub async fn serve(
     templates_dir: Option<&std::path::Path>,
 ) -> Result<()> {
     let checkpoint_db = db.clone();
+    fmt()
+        .json()
+        .with_writer(std::io::stderr)
+        .with_env_filter(EnvFilter::new("info"))
+        .init();
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
     let listener = TcpListener::bind(addr)
@@ -145,6 +154,8 @@ pub async fn serve(
                 )
             }),
         )
+        .route("/healthz", get(liveness))
+        .route("/readyz", get(readiness))
         .route("/", get(index))
         .route("/articles/{slug}", get(article))
         .route("/archive/{year}", get(archive_year))
@@ -157,8 +168,11 @@ pub async fn serve(
             templates,
             origin: canonical_origin,
         }));
-    let app = app.merge(crate::admin::routes(db, address, origin)?);
+    let app = app
+        .layer(axum::middleware::from_fn(etag::conditional_pages))
+        .merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
+    let app = app.layer(middleware::from_fn(log_requests));
     let (stopping, stopped) = tokio::sync::oneshot::channel();
     let (app, _metrics) = match metrics_addr {
         Some(address) => (
@@ -200,6 +214,26 @@ pub async fn serve(
         Err(_) => eprintln!("SQLite shutdown checkpoint: timed out"),
     }
     Ok(())
+}
+
+async fn log_requests(request: Request, next: middleware::Next) -> Response {
+    let method = request.method().clone();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned())
+        .unwrap_or_else(|| "unmatched".to_owned());
+    let start = std::time::Instant::now();
+    let response = next.run(request).await;
+    let latency = start.elapsed();
+    tracing::info!(
+        method = %method,
+        route = %route,
+        status = response.status().as_u16(),
+        latency = ?latency,
+        "http request",
+    );
+    response
 }
 
 pub(crate) async fn shutdown() {
@@ -246,10 +280,16 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             Summary::try_from(article.summary),
             editorial::decode(article.blocks),
         ) {
-            (Ok(summary), Ok(blocks)) => render(
-                &site,
-                context! {title => &summary.title, article => &summary, body => article.body, blocks},
-            ),
+            (Ok(summary), Ok(blocks)) => {
+                let canonical_url = site
+                    .origin
+                    .as_deref()
+                    .map(|origin| crate::sitemap::canonical_article_url(origin, &summary.slug));
+                render(
+                    &site,
+                    context! {title => &summary.title, article => &summary, body => article.body, blocks, canonical_url},
+                )
+            }
             (Err(error), _) | (_, Err(error)) => server_error(error),
         },
         Ok(Ok(None)) => (
@@ -298,7 +338,6 @@ async fn sitemap(State(site): State<Arc<Site>>) -> Response {
         Err(error) => server_error(error),
     }
 }
-
 async fn public_api_index(State(site): State<Arc<Site>>) -> Response {
     let articles = site.articles.clone();
     match spawn_blocking(move || articles.list_published()).await {
@@ -355,8 +394,9 @@ fn render(site: &Site, data: minijinja::Value) -> Response {
     {
         Ok(html) => (
             [
-                (header::CACHE_CONTROL, "no-cache"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "no-cache".to_owned()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                (header::ETAG, etag::html_etag(&html)),
             ],
             Html(html),
         )
@@ -463,4 +503,28 @@ fn archive_bounds(year: &str, month: Option<&str>) -> Option<(i64, i64, String)>
     let end = start.checked_add_months(Months::new(duration))?;
     let timestamp = |date: NaiveDate| Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp());
     Some((timestamp(start)?, timestamp(end)?, label))
+}
+
+async fn liveness() -> Response {
+    health_response(StatusCode::OK, "ok\n")
+}
+
+async fn readiness(State(site): State<Arc<Site>>) -> Response {
+    let articles = site.articles.clone();
+    match spawn_blocking(move || articles.check_readiness()).await {
+        Ok(Ok(())) => health_response(StatusCode::OK, "ready\n"),
+        _ => health_response(StatusCode::SERVICE_UNAVAILABLE, "not ready\n"),
+    }
+}
+
+fn health_response(status: StatusCode, body: &'static str) -> Response {
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
 }
