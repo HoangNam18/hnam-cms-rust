@@ -1,6 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
+    groups:
+      codeql-actions:
+        patterns:
+          - "github/codeql-action/*"
     directory: "/"
     schedule:
       interval: weekly
