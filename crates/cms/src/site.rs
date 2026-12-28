@@ -118,6 +118,7 @@ pub async fn serve(
         .with_env_filter(EnvFilter::new("info"))
         .init();
     let mut templates = Environment::new();
+    templates.add_filter("article_description", article_description);
     templates.add_template(PAGE, include_str!("page.html"))?;
     templates.add_function("article_jsonld", article_jsonld);
     let listener = TcpListener::bind(addr)
@@ -306,6 +307,17 @@ async fn article(State(site): State<Arc<Site>>, Path(slug): Path<String>) -> Res
             .into_response(),
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
+    }
+}
+
+fn article_description(body: &str) -> String {
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(159).collect();
+    if chars.nth(1).is_some() {
+        format!("{}…", prefix.trim_end())
+    } else {
+        text
     }
 }
 
