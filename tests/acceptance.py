@@ -57,10 +57,10 @@ def publish(binary, database, slug):
 
 
 @contextlib.contextmanager
-def server(binary, database, log_path):
+def server(binary, database, log_path, *serve_flags):
     with log_path.open("wb") as log:
         process = subprocess.Popen(
-            [str(binary), "-db", str(database), "serve", "-addr", "127.0.0.1:0"],
+            [str(binary), "-db", str(database), "serve", "-addr", "127.0.0.1:0", *serve_flags],
             stdout=log,
             stderr=subprocess.STDOUT,
         )
