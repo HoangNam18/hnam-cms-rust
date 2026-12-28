@@ -7,7 +7,7 @@ use axum::{
 use sha2::{Digest, Sha256};
 
 pub fn html_etag(html: &str) -> String {
-    format!("W/\"{:x}\"", Sha256::digest(html.as_bytes()))
+    format!("W/\"{}\"", hex::encode(Sha256::digest(html.as_bytes())))
 }
 
 fn weak_match(value: &str, tag: &str) -> bool {
