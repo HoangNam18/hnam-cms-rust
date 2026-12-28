@@ -3,8 +3,9 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{MatchedPath, Path, Request, State},
     http::{StatusCode, header},
+    middleware,
     response::{Html, IntoResponse, Response},
     routing::get,
 };
@@ -12,6 +13,7 @@ use chrono::DateTime;
 use minijinja::{Environment, context};
 use serde::Serialize;
 use tokio::{net::TcpListener, task::spawn_blocking};
+use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
     content::{self, ArticleSummary},
@@ -108,6 +110,11 @@ pub async fn serve(
     templates_dir: Option<&std::path::Path>,
 ) -> Result<()> {
     let checkpoint_db = db.clone();
+    fmt()
+        .json()
+        .with_writer(std::io::stderr)
+        .with_env_filter(EnvFilter::new("info"))
+        .init();
     let mut templates = Environment::new();
     templates.add_template(PAGE, include_str!("page.html"))?;
     let listener = TcpListener::bind(addr)
@@ -165,6 +172,7 @@ pub async fn serve(
         }));
     let app = app.merge(crate::admin::routes(db, address, origin)?);
     eprintln!("Serving CMS at http://{address}");
+    let app = app.layer(middleware::from_fn(log_requests));
     let (stopping, stopped) = tokio::sync::oneshot::channel();
     let (app, _metrics) = match metrics_addr {
         Some(address) => (
@@ -206,6 +214,26 @@ pub async fn serve(
         Err(_) => eprintln!("SQLite shutdown checkpoint: timed out"),
     }
     Ok(())
+}
+
+async fn log_requests(request: Request, next: middleware::Next) -> Response {
+    let method = request.method().clone();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned())
+        .unwrap_or_else(|| "unmatched".to_owned());
+    let start = std::time::Instant::now();
+    let response = next.run(request).await;
+    let latency = start.elapsed();
+    tracing::info!(
+        method = %method,
+        route = %route,
+        status = response.status().as_u16(),
+        latency = ?latency,
+        "http request",
+    );
+    response
 }
 
 pub(crate) async fn shutdown() {
