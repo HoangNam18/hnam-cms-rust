@@ -10,8 +10,17 @@ pub use archive::list_published_between;
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 pub const DEFAULT_LANGUAGE: &str = "vi";
-const SCHEMA_VERSION: i64 = 6;
+/// Schema version this build reads and writes; keep in sync with the latest migration.
+pub const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUIRED_TABLES: [&str; 6] = [
+    "articles",
+    "article_revisions",
+    "article_withdrawals",
+    "users",
+    "sessions",
+    "publication_jobs",
+];
 
 pub struct ArticleSummary {
     pub slug: String,
@@ -113,6 +122,28 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     )?;
     transaction.commit()?;
     Ok(connection)
+}
+
+pub fn check_readiness(path: &Path) -> Result<()> {
+    let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // Probes should fail fast instead of waiting out the usual busy timeout.
+    connection.busy_timeout(Duration::from_millis(100))?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(
+        version == SCHEMA_VERSION,
+        "unsupported SQLite schema version {version}"
+    );
+    // Bound the probe so a large database cannot stall the readiness endpoint.
+    for table in REQUIRED_TABLES {
+        connection
+            .query_row(
+                &format!("SELECT 1 FROM {table} WHERE rowid > 0 LIMIT 1"),
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+    }
+    Ok(())
 }
 
 pub fn open_admin(path: &Path) -> Result<Connection> {
@@ -274,6 +305,9 @@ impl crate::storage::ArticleReader for SqliteReader {
     }
     fn find_counterpart(&self, slug: &str, language: &str) -> Result<Option<Article>> {
         find_counterpart(&self.0, slug, language)
+    }
+    fn check_readiness(&self) -> Result<()> {
+        check_readiness(&self.0)
     }
     fn list_published_between(&self, start: i64, end: i64) -> Result<Vec<ArticleSummary>> {
         list_published_between(&self.0, start, end)
