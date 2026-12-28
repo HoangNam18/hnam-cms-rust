@@ -22,6 +22,9 @@ const REQUIRED_TABLES: [&str; 6] = [
     "publication_jobs",
 ];
 
+mod search;
+pub use search::search_published;
+
 pub struct ArticleSummary {
     pub slug: String,
     pub title: String,
@@ -30,17 +33,23 @@ pub struct ArticleSummary {
     pub translation_id: String,
 }
 
+mod recent;
+pub use recent::recent_published;
+
 pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
     pub blocks: Option<String>,
+    pub meta_description: Option<String>,
 }
 
 mod export;
 pub use export::export_json;
 pub(crate) mod database;
+pub(crate) mod features;
 pub(crate) mod import;
 pub(crate) mod locales;
+pub(crate) mod review_notes;
 
 fn open(path: &Path, flags: OpenFlags) -> Result<Connection> {
     // Use a literal file path, including when a CLI path is spelled ":memory:".
@@ -73,8 +82,12 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
-    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current == SCHEMA_VERSION && has_translation_columns(&connection)?
+    let (current, ready): (i64, bool) = connection.query_row(
+        "SELECT user_version, (SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('article_features', 'revision_descriptions', 'revision_notes')) = 3
+         FROM pragma_user_version",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if current == SCHEMA_VERSION && ready && has_translation_columns(&connection)?
         && connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='articles_default_translation')",
             [], |row| row.get::<_,bool>(0),
@@ -120,6 +133,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
              UPDATE articles SET translation_id = NEW.slug WHERE id = NEW.id;
          END;",
     )?;
+    transaction.execute_batch(include_str!("editorial_features.sql"))?;
     transaction.commit()?;
     Ok(connection)
 }
@@ -294,6 +308,7 @@ pub(crate) fn read_article(row: &Row<'_>) -> rusqlite::Result<Article> {
         summary: summary(row)?,
         body: row.get(5)?,
         blocks: row.get(6)?,
+        meta_description: row.get(7)?,
     })
 }
 
@@ -317,8 +332,20 @@ impl crate::storage::ArticleReader for SqliteReader {
         list_published(&self.0)
     }
 
-    fn list_published_index(&self) -> Result<Vec<(ArticleSummary, String)>> {
-        list_published_index(&self.0)
+    fn recent_published(&self) -> Result<Vec<ArticleSummary>> {
+        recent_published(&self.0)
+    }
+
+    fn list_published_index(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<(ArticleSummary, String)>> {
+        list_published_index(&self.0, limit, offset)
+    }
+
+    fn search_published(&self, term: &str) -> Result<Vec<ArticleSummary>> {
+        search_published(&self.0, term)
     }
 
     fn get_published(&self, slug: &str) -> Result<Option<Article>> {
@@ -346,12 +373,14 @@ pub fn list_published(path: &Path) -> Result<Vec<ArticleSummary>> {
 pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let query = if has_translation_columns(&connection)? {
-        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id, r.body, r.blocks
+        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id, r.body, r.blocks, d.description
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+ LEFT JOIN revision_descriptions d ON d.revision_id = r.id
          WHERE a.slug = ?1"
     } else {
-        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks
+        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks, d.description
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+ LEFT JOIN revision_descriptions d ON d.revision_id = r.id
          WHERE a.slug = ?1"
     };
     Ok(connection
@@ -369,12 +398,14 @@ fn article_by_translation_id(
     language: &str,
 ) -> Result<Option<Article>> {
     let query = if has_translation_columns(connection)? {
-        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id, r.body, r.blocks
+        "SELECT a.slug, r.title, a.published_at, a.language, a.translation_id, r.body, r.blocks, d.description
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+ LEFT JOIN revision_descriptions d ON d.revision_id = r.id
          WHERE a.translation_id = ?1 AND a.language = ?2 AND a.published_revision_id IS NOT NULL"
     } else {
-        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks
+        "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks, d.description
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+ LEFT JOIN revision_descriptions d ON d.revision_id = r.id
          WHERE a.slug = ?1 AND ?2 = 'vi' AND a.published_revision_id IS NOT NULL"
     };
     Ok(connection
@@ -388,8 +419,9 @@ pub fn find_counterpart(path: &Path, slug: &str, language: &str) -> Result<Optio
     if !has_translation_columns(&connection)? {
         return connection
             .query_row(
-                "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks
+                "SELECT a.slug, r.title, a.published_at, 'vi' AS language, a.slug AS translation_id, r.body, r.blocks, d.description
                  FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+ LEFT JOIN revision_descriptions d ON d.revision_id = r.id
                  WHERE a.slug = ?1 AND ?2 = 'vi' AND a.published_revision_id IS NOT NULL",
                 params![slug, language],
                 read_article,
@@ -456,16 +488,22 @@ pub(crate) fn translation_projection(connection: &Connection) -> Result<&'static
 }
 
 /// Read only the first part of each published body for the public index.
-pub fn list_published_index(path: &Path) -> Result<Vec<(ArticleSummary, String)>> {
+pub fn list_published_index(
+    path: &Path,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<(ArticleSummary, String)>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let columns = translation_projection(&connection)?;
     let mut query = connection.prepare(&format!(
         "SELECT a.slug, r.title, a.published_at, {columns}, substr(r.body, 1, 512)
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
-         WHERE a.published_revision_id IS NOT NULL ORDER BY a.published_at DESC, a.slug"
+         LEFT JOIN article_features f ON f.article_id = a.id
+         WHERE a.published_revision_id IS NOT NULL
+         ORDER BY (f.article_id IS NOT NULL) DESC, a.published_at DESC, a.slug LIMIT ?1 OFFSET ?2",
     ))?;
     Ok(query
-        .query_map([], |row| {
+        .query_map([limit, offset], |row| {
             let body: String = row.get(5)?;
             Ok((summary(row)?, excerpt(&body)))
         })?

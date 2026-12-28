@@ -157,7 +157,7 @@ fn read_published_snapshot(
     let connection = content::open_read_only(path)?;
     let columns = content::translation_projection(&connection)?;
     let mut query = connection.prepare(&format!(
-        "SELECT a.slug, r.title, a.published_at, {columns}, r.body, r.blocks
+        "SELECT a.slug, r.title, a.published_at, {columns}, r.body, r.blocks, NULL
          FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
          ORDER BY a.published_at DESC, a.slug"
     ))?;
