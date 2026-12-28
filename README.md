@@ -62,6 +62,8 @@ cargo run --locked -- --db "$demo_dir/cms.db" serve
 
 Open [the published article](http://127.0.0.1:8098/articles/hello). The server binds to loopback by default. A new draft appears on the public site when it is published.
 
+`GET /healthz` answers `ok` while the process is running. `GET /readyz` answers `ready` only while the SQLite database can be opened and queried at the supported schema version; it answers `503 not ready` otherwise, while `/healthz` stays healthy.
+
 ## Hand off a database from HNAM CMS for Go
 
 Rust and Go share the same version 1 SQLite schema, so Rust can work with a database created by the Go CLI. Stop the Go process before copying so no write is in flight, and keep the copy separate from the original:
