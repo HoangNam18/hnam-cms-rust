@@ -28,7 +28,7 @@ class SearchTests(unittest.TestCase):
             body.write_text("Harbor Unicode tiếng Việt", encoding="utf-8")
             save_draft(binary, db, "alpha", "First", body)
             publish(binary, db, "alpha")
-            body.write_text("Second story", encoding="utf-8")
+            body.write_text("Second story 100%_\\literal", encoding="utf-8")
             save_draft(binary, db, "beta", "Harbor & <market>", body)
             publish(binary, db, "beta")
             with closing(sqlite3.connect(db)) as sql, sql:
@@ -45,11 +45,14 @@ class SearchTests(unittest.TestCase):
                 self.assertLess(html.index("/articles/alpha"), html.index("/articles/beta"))
                 self.assertIn("Harbor &amp; &lt;market&gt;", html)
                 self.assertNotIn("/articles/hidden", html)
-                for no_match in ("draft-marker", "Draft title", "%_", "", "   "):
+                for no_match in ("draft-marker", "Draft title", "%__", "100ab\\", "100%x\\", "\\_", "", "   "):
                     status, _, html = request(port, no_match)
                     self.assertEqual(status, 200)
                     self.assertNotIn("/articles/", html)
+                self.assertIn("/articles/beta", request(port, "100%_\\literal")[2])
+                self.assertNotIn("/articles/alpha", request(port, "100%_\\literal")[2])
                 self.assertIn("/articles/alpha", request(port, "tiếng Việt")[2])
                 self.assertIn("&lt;market&gt;", request(port, "<market>")[2])
+                self.assertEqual(request(port, "harbor\0tail")[0], 400)
                 self.assertEqual(request(port, "x" * 121)[0], 400)
                 self.assertEqual(request(port, "harbor", "HEAD")[2], "")
