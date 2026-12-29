@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use minijinja::value::ViaDeserialize;
+use minijinja::value::Serde;
 use serde::Serialize;
 
 use crate::editorial::Block;
@@ -17,7 +17,7 @@ pub(super) struct Outline {
     links: Vec<Link>,
 }
 
-pub(super) fn outline(ViaDeserialize(blocks): ViaDeserialize<Vec<Block>>) -> minijinja::Value {
+pub(super) fn outline(Serde(blocks): Serde<Vec<Block>>) -> minijinja::Value {
     let mut outline = Outline::default();
     let mut used = HashSet::new();
     let mut next = HashMap::new();
@@ -46,5 +46,5 @@ pub(super) fn outline(ViaDeserialize(blocks): ViaDeserialize<Vec<Block>>) -> min
             outline.links.push(Link { id, title });
         }
     }
-    minijinja::Value::from_serialize(outline)
+    minijinja::Value::from(Serde(outline))
 }

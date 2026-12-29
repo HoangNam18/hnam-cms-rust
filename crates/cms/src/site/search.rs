@@ -49,8 +49,9 @@ pub(super) async fn search(
     match site
         .templates
         .get_template("search.html")
-        .and_then(|template| template.render(context! {query => term, results}))
-    {
+        .and_then(|template| {
+            template.render(context! {query => term, results => minijinja::value::Serde(results)})
+        }) {
         Ok(html) => (
             [
                 (header::CACHE_CONTROL, "no-store"),
