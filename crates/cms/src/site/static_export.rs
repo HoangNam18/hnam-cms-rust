@@ -61,7 +61,7 @@ pub(crate) fn export(db: &Path, output: &Path, origin: Option<&str>) -> Result<(
         fs::write(
             directory.join("index.html"),
             page.render(
-                context! {title=>&summary.title, article=>&summary, body=>article.body, blocks,
+                context! {title=>&summary.title, article=>minijinja::value::Serde(&summary), body=>article.body, blocks=>minijinja::value::Serde(blocks),
                 origin=>origin},
             )?,
         )?;
@@ -74,7 +74,7 @@ pub(crate) fn export(db: &Path, output: &Path, origin: Option<&str>) -> Result<(
     })?;
     fs::write(
         stage.path().join("index.html"),
-        page.render(context! {title=>"Bài viết", articles=>summaries, origin=>origin})?,
+        page.render(context! {title=>"Bài viết", articles=>minijinja::value::Serde(summaries), origin=>origin})?,
     )?;
     fs::write(
         stage.path().join("sitemap.xml"),
