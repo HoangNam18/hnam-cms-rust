@@ -73,6 +73,8 @@ enum Command {
         metrics_addr: Option<String>,
         #[arg(long)]
         templates_dir: Option<PathBuf>,
+        #[arg(long)]
+        trusted_proxy: Vec<admin::TrustedProxy>,
     },
     /// Save a new unpublished article from a UTF-8 text file.
     Draft {
@@ -82,6 +84,10 @@ enum Command {
         title: String,
         #[arg(long, allow_hyphen_values = true)]
         file: PathBuf,
+        #[arg(long, allow_hyphen_values = true, default_value = content::DEFAULT_LANGUAGE)]
+        language: String,
+        #[arg(long, allow_hyphen_values = true)]
+        translation_id: Option<String>,
     },
     /// Publish an article by slug.
     Publish {
@@ -120,6 +126,13 @@ enum Command {
         dry_run: bool,
         #[arg(long)]
         withdrawal_actor: Option<String>,
+    },
+    /// Find a published counterpart by language.
+    Counterpart {
+        #[arg(long, allow_hyphen_values = true)]
+        slug: String,
+        #[arg(long, allow_hyphen_values = true)]
+        language: String,
     },
     /// Validate a Joomla export and report mapped fields, slug conflicts,
     /// and missing media without writing article rows.
@@ -206,6 +219,8 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "slug"
                     | "title"
                     | "file"
+                    | "language"
+                    | "translation-id"
                     | "media-dir"
                     | "revision"
                     | "version"
@@ -216,6 +231,7 @@ fn normalize_flags(args: impl Iterator<Item = OsString>) -> impl Iterator<Item =
                     | "out"
                     | "metrics-addr"
                     | "templates-dir"
+                    | "trusted-proxy"
             )
         ) {
             *expect_value = name == flag;
@@ -277,6 +293,7 @@ fn run(cli: Cli) -> Result<()> {
             origin,
             metrics_addr,
             templates_dir,
+            trusted_proxy,
         } => {
             drop(content::open_for_write(&db)?);
             tokio::runtime::Runtime::new()?.block_on(site::serve(
@@ -285,17 +302,31 @@ fn run(cli: Cli) -> Result<()> {
                 origin.as_deref(),
                 metrics_addr.as_deref(),
                 templates_dir.as_deref(),
+                trusted_proxy,
             ))?;
         }
-        Command::Draft { slug, title, file } => {
+        Command::Draft {
+            slug,
+            title,
+            file,
+            language,
+            translation_id,
+        } => {
             let body = read_body(&file)?;
-            content::create_draft(
-                &mut content::open_for_write(&db)?,
-                &slug,
-                &title,
-                &body,
-                Default::default(),
-            )?;
+            let mut connection = content::open_for_write(&db)?;
+            if translation_id.is_none() && language == content::DEFAULT_LANGUAGE {
+                content::create_draft(&mut connection, &slug, &title, &body, Default::default())?;
+            } else {
+                content::create_draft_with_translation(
+                    &mut connection,
+                    &slug,
+                    &title,
+                    &body,
+                    Default::default(),
+                    &language,
+                    translation_id.as_deref(),
+                )?;
+            }
             println!("Saved draft {slug}");
         }
         Command::Publish {
@@ -371,6 +402,12 @@ fn run(cli: Cli) -> Result<()> {
                 let history = revisions::history(&content::open_for_write(&db)?, &slug)?;
                 println!("{}", serde_json::to_string(&history)?);
             }
+        }
+        Command::Counterpart { slug, language } => {
+            drop(content::open_for_write(&db)?);
+            let article = content::find_counterpart(&db, &slug, &language)?
+                .with_context(|| format!("no published counterpart in language {language}"))?;
+            println!("Published at /articles/{}", article.summary.slug);
         }
         Command::User { action } => {
             let mut connection = content::open_for_write(&db)?;

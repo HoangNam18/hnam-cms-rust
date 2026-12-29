@@ -24,7 +24,12 @@ pub fn search_published(path: &Path, term: &str) -> Result<Vec<ArticleSummary>> 
     }
     let pattern = like_pattern(term);
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut query = connection.prepare(include_str!("../search.sql"))?;
+    let columns = super::translation_projection(&connection)?;
+    let mut query = connection.prepare(&include_str!("../search.sql").replacen(
+        "a.published_at",
+        &format!("a.published_at, {columns}"),
+        1,
+    ))?;
     Ok(query
         .query_map([pattern], summary)?
         .collect::<rusqlite::Result<_>>()?)

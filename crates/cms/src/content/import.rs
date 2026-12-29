@@ -237,7 +237,7 @@ impl Snapshot {
     fn apply(&self, tx: &Transaction<'_>, ids: &Offsets) -> Result<()> {
         for item in &self.articles {
             tx.execute(
-                "INSERT INTO articles(id, slug, lock_version) VALUES (?1, ?2, ?3)",
+                "INSERT INTO articles(id, slug, lock_version, translation_id) VALUES (?1, ?2, ?3, ?2)",
                 params![item.id + ids.article, item.slug, item.lock_version],
             )?;
         }

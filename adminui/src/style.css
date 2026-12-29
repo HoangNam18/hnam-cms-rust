@@ -718,3 +718,8 @@ dialog .row {
     font-size: 16px;
   }
 }
+
+.revision-notes { display: grid; gap: .5rem; margin-top: .8rem; }
+.revision-notes textarea, .settings textarea { width: 100%; }
+.revision-notes ul { margin: 0; padding-left: 1.2rem; }
+.revision-notes p { margin: .2rem 0 .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }

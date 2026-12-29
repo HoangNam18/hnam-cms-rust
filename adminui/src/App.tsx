@@ -19,6 +19,7 @@ import {
 import type { User, Listing, History, Revision, State } from './content'
 import { useLanguage } from './i18n'
 import Writer, { type WriterHandle } from './Writer'
+import RevisionNotes from './RevisionNotes'
 import Comparison from './Comparison'
 import SignIn from './SignIn'
 import ArticleList from './ArticleList'
@@ -414,6 +415,15 @@ export default function App() {
     const html = await request<string>(articleURL(key) + '/preview/' + target.id)
     setReviewed({ revision: target, html })
   }
+  function toggleFeatured() {
+    if (!history || !canPublish) return
+    const featured = !history.featured
+    run(async () => {
+      await request(articleURL(slug) + '/featured', 'PUT', { featured })
+      setHistory({ ...history, featured })
+    })
+  }
+
   function unpublish() {
     if (!canPublish || !live || !history || dirty || conflict) return
     const revision = live.id
@@ -702,6 +712,11 @@ export default function App() {
                         )}
                       </small>
                     ) : null}
+                    {canPublish && history ? (
+                      <button type="button" className="normal" disabled={busy} onClick={toggleFeatured}>
+                        {history.featured ? t('Bỏ ghim trên trang chủ', 'Unpin from homepage') : t('Ghim trên trang chủ', 'Pin to homepage')}
+                      </button>
+                    ) : null}
                     {canPublish && live ? (
                       <button
                         className="normal withdraw"
@@ -745,6 +760,15 @@ export default function App() {
                           </button>
                         ))}
                       </div>
+                      <RevisionNotes
+                        key={slug}
+                        article={articleURL(slug)}
+                        revisions={history.revisions}
+                        busy={busy}
+                        date={date}
+                        request={request}
+                        run={run}
+                      />
                     </div>
                   ) : null}
                 </aside>
