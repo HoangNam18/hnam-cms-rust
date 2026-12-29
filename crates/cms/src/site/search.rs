@@ -24,7 +24,7 @@ pub(super) async fn search(
         Ok(Query(query)) => query.q.unwrap_or_default().trim().to_owned(),
         Err(_) => return invalid_query(),
     };
-    if term.contains('\u{fffd}') || term.chars().count() > 120 {
+    if term.contains('\u{fffd}') || term.contains('\0') || term.chars().count() > 120 {
         return invalid_query();
     }
     let results = if term.is_empty() {
