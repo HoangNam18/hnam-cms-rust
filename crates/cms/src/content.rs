@@ -37,6 +37,7 @@ pub struct Article {
     pub summary: ArticleSummary,
     pub body: String,
     pub blocks: Option<String>,
+    pub meta_description: Option<String>,
 }
 
 mod export;
@@ -76,8 +77,12 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     connection.pragma_update(None, "foreign_keys", true)?;
-    let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if current == SCHEMA_VERSION {
+    let (current, ready): (i64, bool) = connection.query_row(
+        "SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'revision_descriptions')
+         FROM pragma_user_version",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if current == SCHEMA_VERSION && ready {
         return Ok(connection);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -106,6 +111,7 @@ pub fn open_for_write(path: &Path) -> Result<Connection> {
     if version < 6 {
         transaction.execute_batch(include_str!("schedules.sql"))?;
     }
+    transaction.execute_batch(include_str!("editorial_features.sql"))?;
     transaction.commit()?;
     Ok(connection)
 }
@@ -327,8 +333,9 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
     let connection = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(connection
         .query_row(
-            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks
+            "SELECT a.slug, r.title, a.published_at, r.body, r.blocks, d.description
              FROM articles a JOIN article_revisions r ON r.id = a.published_revision_id
+             LEFT JOIN revision_descriptions d ON d.revision_id = r.id
              WHERE a.slug = ?1",
             [slug],
             |row| {
@@ -336,6 +343,7 @@ pub fn get_published(path: &Path, slug: &str) -> Result<Option<Article>> {
                     summary: summary(row)?,
                     body: row.get(3)?,
                     blocks: row.get(4)?,
+                    meta_description: row.get(5)?,
                 })
             },
         )
