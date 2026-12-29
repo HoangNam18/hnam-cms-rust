@@ -55,6 +55,10 @@ fn build<'a>(name: &str, source: &'a str, term: &str, builder: bool) -> Statemen
             .and_where(Expr::col((a(), Alias::new("published_revision_id"))).is_not_null())
             .order_by((a(), Alias::new("published_at")), Order::Desc)
             .order_by((a(), Alias::new("slug")), Order::Asc);
+        if name == "list" {
+            q.column((a(), Alias::new("language")))
+                .column((a(), Alias::new("translation_id")));
+        }
         if name == "public" {
             q.and_where(Expr::cust_with_values(
                 "(instr(lower(r.title), lower(?)) > 0 OR instr(lower(r.body), lower(?)) > 0)",

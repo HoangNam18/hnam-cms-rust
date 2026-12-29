@@ -590,6 +590,50 @@ test('operator can list and revoke all sessions without disclosing tokens', asyn
   }
 })
 
+test('review notes stay private and keep an annotated revision available', async ({ page, request }, info) => {
+  const { url, db, stop } = await start(info, ['publisher'])
+  const article = url + '/api/v1/articles/review-notes'
+  const text = 'Private editorial note for the second revision.'
+  try {
+    await login(page, url, 'publisher')
+    await compose(page, 'Review notes', 'Published text.')
+    await save(page)
+    await publish(page, 'Review notes')
+    await body(page).fill('First unpublished revision.')
+    await save(page)
+    const current = await (await page.request.get(article)).json()
+    const id = current.draft_revision_id
+    const endpoint = article + '/revisions/' + id + '/notes'
+    expect((await request.get(endpoint)).status()).toBe(401)
+    expect((await page.request.post(endpoint, { data: { text } })).status()).toBe(403)
+    expect((await page.request.post(endpoint, {
+      headers: { Origin: url }, data: { text: 'ậ'.repeat(501) },
+    })).status()).toBe(400)
+
+    await page.getByLabel('Phiên bản để ghi chú').selectOption(String(id))
+    await page.getByRole('textbox', { name: 'Ghi chú duyệt' }).fill(text)
+    await button(page, 'Thêm ghi chú').click()
+    await expect(page.getByText(text, { exact: true })).toBeVisible()
+    const notes = await (await page.request.get(endpoint)).json()
+    expect(notes).toMatchObject([{ author: 'publisher', text }])
+
+    await expect(body(page)).toHaveAttribute('contenteditable', 'true')
+    await body(page).fill('A later unpublished revision.')
+    await save(page)
+    const result = execFileSync(resolve(process.env.CMS_BIN),
+      ['--db', db, 'revisions', 'prune', '--slug', 'review-notes', '--keep', '0', '--dry-run'],
+      { encoding: 'utf8', timeout: 30000 })
+    expect(JSON.parse(result)).not.toContain(id)
+    expect(await (await page.request.get(endpoint)).json()).toHaveLength(1)
+
+    for (const route of ['/articles/review-notes', '/sitemap.xml', '/api/v1/public/articles/review-notes']) {
+      expect(await (await request.get(url + route)).text()).not.toContain(text)
+    }
+  } finally {
+    await stop()
+  }
+})
+
 test('SEO descriptions only reach public HTML after publishing the matching revision', async ({ page }, info) => {
   const { url, stop } = await start(info, ['publisher'])
   try {
@@ -626,6 +670,58 @@ test('SEO descriptions only reach public HTML after publishing the matching revi
       await publicPage.close()
     }
   } finally {
+    await stop()
+  }
+})
+
+test('featured articles are ordered first without revealing drafts or changing publication times', async ({ browser, page }, info) => {
+  const { url, db, stop } = await start(info, ['publisher', 'editor'])
+  const other = await browser.newPage()
+  try {
+    const cli = (...args) => execFileSync(resolve(process.env.CMS_BIN), ['--db', db, ...args], { timeout: 30000 })
+    const text = info.outputPath('featured.txt')
+    writeFileSync(text, 'Article for the homepage')
+    for (const [slug, title] of [['old-feature', 'Older feature'], ['latest-feature', 'Latest feature'], ['private-feature', 'Private feature']]) {
+      cli('draft', '--slug', slug, '--title', title, '--file', text)
+    }
+    cli('publish', '--slug', 'old-feature')
+    cli('publish', '--slug', 'latest-feature')
+    const connection = new DatabaseSync(db)
+    try {
+      connection.exec("UPDATE articles SET published_at = 1200 WHERE slug = 'latest-feature'; UPDATE articles SET published_at = 1000 WHERE slug = 'old-feature'")
+      const ordered = async () => {
+        const res = await page.request.get(url)
+        return (await res.text()).match(/href="\/articles\/(?:old-feature|latest-feature|private-feature)"/g)
+      }
+      const newest = 'href="/articles/latest-feature"'
+      const older = 'href="/articles/old-feature"'
+      expect(await ordered()).toEqual([newest, older])
+
+      await login(other, url, 'editor')
+      const denied = await other.request.put(url + '/api/v1/articles/old-feature/featured', {
+        headers: { Origin: url }, data: { featured: true },
+      })
+      expect(denied.status()).toBe(403)
+      await login(page, url, 'publisher')
+      await open(page, 'Older feature')
+      await button(page, 'Ghim trên trang chủ').click()
+      await expect(button(page, 'Bỏ ghim trên trang chủ')).toBeVisible()
+      expect(await ordered()).toEqual([older, newest])
+      expect(connection.prepare("SELECT published_at FROM articles WHERE slug = 'old-feature'").get().published_at).toBe(1000)
+
+      const privateFeature = await page.request.put(url + '/api/v1/articles/private-feature/featured', {
+        headers: { Origin: url }, data: { featured: true },
+      })
+      expect(privateFeature.status()).toBe(204)
+      expect(await ordered()).toEqual([older, newest])
+      await button(page, 'Bỏ ghim trên trang chủ').click()
+      await expect(button(page, 'Ghim trên trang chủ')).toBeVisible()
+      expect(await ordered()).toEqual([newest, older])
+    } finally {
+      connection.close()
+    }
+  } finally {
+    await other.close()
     await stop()
   }
 })
@@ -1412,6 +1508,38 @@ test('article list, status filters, literal search and pagination', async ({ pag
     await search.fill('   ')
     await search.press('Enter')
     await check(page.locator('h1 small')).toHaveText('12')
+  } finally {
+    await stop()
+  }
+})
+
+test('login throttling keeps separate proxy-forwarded client addresses when configured', async ({ request }, info) => {
+  const { url, stop } = await start(info, ['editor'], ['--trusted-proxy', '127.0.0.1/32'])
+  try {
+    const login = (address, suppliedPassword) => request.post(url + '/api/v1/auth/login', {
+      headers: { Origin: url, 'X-Forwarded-For': address },
+      data: { username: 'editor', password: suppliedPassword },
+    })
+    for (let i = 0; i < 5; i++) {
+      expect((await login('192.0.2.20', 'incorrect')).status()).toBe(401)
+    }
+    expect((await login('192.0.2.20', password)).status()).toBe(429)
+    expect((await login('192.0.2.21', password)).status()).toBe(200)
+  } finally {
+    await stop()
+  }
+})
+
+test('login ignores forwarded client addresses without a trusted peer', async ({ request }, info) => {
+  const { url, stop } = await start(info, ['editor'])
+  try {
+    for (let i = 0; i < 6; i++) {
+      const response = await request.post(url + '/api/v1/auth/login', {
+        headers: { Origin: url, 'X-Forwarded-For': '192.0.2.' + (20 + i) },
+        data: { username: 'editor', password: 'incorrect' },
+      })
+      expect(response.status()).toBe(i < 5 ? 401 : 429)
+    }
   } finally {
     await stop()
   }

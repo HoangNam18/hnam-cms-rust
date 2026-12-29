@@ -25,6 +25,8 @@ struct Revision {
 
 #[derive(Serialize)]
 pub struct History {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    featured: bool,
     lock_version: i64,
     draft_revision_id: i64,
     published_revision_id: Option<i64>,
@@ -127,13 +129,15 @@ impl RevisionWriter for Transaction<'_> {
 
 pub fn history(connection: &Connection, slug: &str) -> Result<History> {
     let mut statement = connection.prepare(
-        "SELECT a.lock_version, a.draft_revision_id, a.published_revision_id, r.id, r.title, r.body, r.created_at,u.username,r.blocks, d.description
+        "SELECT a.lock_version, a.draft_revision_id, a.published_revision_id, r.id, r.title, r.body, r.created_at,u.username,r.blocks,
+                EXISTS(SELECT 1 FROM article_features f WHERE f.article_id = a.id), d.description
          FROM articles a JOIN article_revisions r ON r.article_id = a.id LEFT JOIN users u ON u.id=r.author_id
          LEFT JOIN revision_descriptions d ON d.revision_id=r.id WHERE a.slug = ?1 ORDER BY r.id DESC",
     )?;
     let mut rows = statement.query([slug])?;
     let first = rows.next()?.ok_or(ClientError::NotFound)?;
     let mut history = History {
+        featured: first.get(9)?,
         lock_version: first.get(0)?,
         draft_revision_id: first.get(1)?,
         published_revision_id: first.get(2)?,
@@ -148,7 +152,7 @@ pub fn history(connection: &Connection, slug: &str) -> Result<History> {
             created_at: revision.get(6)?,
             author: revision.get(7)?,
             blocks: editorial::decode(revision.get(8)?)?,
-            meta_description: revision.get(9)?,
+            meta_description: revision.get(10)?,
         });
         row = rows.next()?;
     }
@@ -270,7 +274,18 @@ pub(crate) fn prune(db: &mut Connection, slug: &str, keep: u32, dry_run: bool) -
         .optional()?
         .ok_or(ClientError::NotFound)?;
     let ids = {
-        let mut query = tx.prepare(include_str!("prune.sql"))?;
+        let has_notes: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'revision_notes')", [], |row| row.get(0),
+        )?;
+        let statement = include_str!("prune.sql");
+        let guarded;
+        let statement = if has_notes {
+            guarded = statement.replace("ORDER BY r.id;", "AND NOT EXISTS (SELECT 1 FROM revision_notes n WHERE n.revision_id = r.id) ORDER BY r.id;");
+            guarded.as_str()
+        } else {
+            statement
+        };
+        let mut query = tx.prepare(statement)?;
         query
             .query_map(params![article, keep], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?
