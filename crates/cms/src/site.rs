@@ -339,7 +339,7 @@ async fn index(
             articles.truncate(PAGE_SIZE);
             render(
                 &site,
-                context! {title => "Bài viết", articles, previous_page, next_page},
+                context! {title => "Bài viết", articles => minijinja::value::Serde(articles), previous_page, next_page},
             )
         }
         Ok(Err(error)) => server_error(error),
@@ -405,10 +405,10 @@ async fn render_published(site: &Site, article: content::Article) -> Response {
             site,
             context! {
                 title => &summary.title,
-                article => &summary,
+                article => minijinja::value::Serde(&summary),
                 body => article.body,
-                blocks,
-                translations,
+                blocks => minijinja::value::Serde(blocks),
+                translations => minijinja::value::Serde(translations),
                 canonical_url,
                 description,
             },
@@ -590,7 +590,7 @@ async fn shell() -> Response {
 pub fn preview(article: editorial::Preview) -> Response {
     let mut templates = Environment::new();
     templates.add_function("heading_outline", headings::outline);
-    let data = context! {title=>article.title,body=>article.body,blocks=>article.blocks,article=>true,preview=>true};
+    let data = context! {title=>article.title,body=>article.body,blocks=>minijinja::value::Serde(&article.blocks),article=>true,preview=>true};
     match templates.add_template(PAGE,include_str!("page.html"))
       .and_then(|()| templates.get_template(PAGE)?.render(data)) {
         Ok(html)=>([(header::CONTENT_SECURITY_POLICY.as_str(),"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox"),("x-robots-tag","noindex")],Html(html)).into_response(),
@@ -625,7 +625,7 @@ async fn archive(site: Arc<Site>, year: String, month: Option<String>) -> Respon
     {
         Ok(Ok(articles)) => render(
             &site,
-            context! {title => format!("Lưu trữ · {period}"), articles},
+            context! {title => format!("Lưu trữ · {period}"), articles => minijinja::value::Serde(articles)},
         ),
         Ok(Err(error)) => server_error(error),
         Err(error) => server_error(error),
