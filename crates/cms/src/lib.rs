@@ -8,6 +8,7 @@ mod schedules;
 pub mod site;
 mod sitemap;
 pub mod storage;
+mod wxr;
 use std::{
     env,
     ffi::OsString,
@@ -134,6 +135,8 @@ enum Command {
         #[arg(long, allow_hyphen_values = true)]
         language: String,
     },
+    /// Preview posts and slug conflicts in a WordPress WXR export without opening SQLite.
+    PreviewWxr { file: PathBuf },
     /// Validate a Joomla export and report mapped fields, slug conflicts,
     /// and missing media without writing article rows.
     ImportDryRun {
@@ -341,6 +344,10 @@ fn run(cli: Cli) -> Result<()> {
                 None,
             )?;
             println!("Published article at /articles/{slug}");
+        }
+        Command::PreviewWxr { file } => {
+            let export = std::fs::read_to_string(file).context("read WXR export file")?;
+            println!("{}", wxr::preview(&export)?);
         }
         Command::ImportDryRun { file, media_dir } => {
             let export = std::fs::read_to_string(&file).context("read Joomla export file")?;
