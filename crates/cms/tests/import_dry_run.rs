@@ -130,6 +130,62 @@ fn dry_run_does_not_create_a_database() {
 }
 
 #[test]
+fn wxr_preview_maps_posts_in_order_without_touching_sqlite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let export = tmp.path().join("export.xml");
+    fs::write(&export, include_str!("fixtures/wordpress.xml")).unwrap();
+    let args = ["preview-wxr", export.to_str().unwrap()];
+
+    let stdout = success(cli(&db, &args));
+    assert!(!db.exists());
+    assert!(!stdout.contains("Article body"));
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        report["counts"],
+        serde_json::json!({
+            "total": 6, "published": 1, "draft": 1, "unsupported": 3, "slug_conflicts": 1
+        })
+    );
+    assert_eq!(report["field_mappings"]["wp:post_name"], "slug");
+    assert_eq!(
+        report["posts"],
+        serde_json::json!([
+            {"id":"17","title":"早安 & Welcome","slug":"first-post","type":"post","status":"publish"},
+            {"id":"19","title":"Draft & notes","slug":"next-post","type":"post","status":"draft"}
+        ])
+    );
+    assert_eq!(report["slug_conflicts"][0]["id"], "20");
+    assert_eq!(report["unsupported"][0]["id"], "18");
+    assert_eq!(report["unsupported"][1]["id"], "21");
+    assert_eq!(report["unsupported"][2]["id"], "22");
+
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch("CREATE TABLE marker (id INTEGER);")
+        .unwrap();
+    drop(connection);
+    let before = fs::read(&db).unwrap();
+    assert_eq!(success(cli(&db, &args)), stdout);
+    assert_eq!(fs::read(&db).unwrap(), before);
+}
+
+#[test]
+fn wxr_preview_rejects_malformed_xml_and_unrelated_feeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cms.db");
+    let export = tmp.path().join("export.xml");
+    for text in ["<rss><channel>", "<rss><channel><item/></channel></rss>"] {
+        fs::write(&export, text).unwrap();
+        let output = cli(&db, &["preview-wxr", export.to_str().unwrap()]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("WXR"));
+        assert!(output.stdout.is_empty());
+        assert!(!db.exists());
+    }
+}
+
+#[test]
 fn dry_run_rejects_a_malformed_export_file() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("cms.db");

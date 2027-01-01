@@ -180,6 +180,16 @@ cargo bench --bench lookup --locked
 
 Use `CMS_BENCH_ARTICLES`, `CMS_BENCH_DETAIL_ITERATIONS`, and `CMS_BENCH_LIST_ITERATIONS` to change the fixture size or sample count. The fixture seed and row contents are fixed.
 
+## Preview a WordPress export
+
+Run `preview-wxr` on a small WordPress eXtended RSS (WXR) file. The preview reads only the export. It does not open SQLite or download media.
+
+```sh
+cargo run --locked -- preview-wxr crates/cms/tests/fixtures/wordpress.xml
+```
+
+The JSON report includes field mappings and counts. `posts` lists published and draft posts in export order, with the WordPress ID, title, slug, type and status. Other types and statuses and invalid CMS slugs appear in `unsupported` with a reason. The first eligible post keeps its slug. Later matches appear in `slug_conflicts` and do not count as published or draft candidates.
+
 ## Preview a Joomla import
 
 To preview importing articles from a Joomla export, run a dry run. The export is a JSON array of objects with Joomla content fields (`id`, `alias`, `title`, `introtext`, `fulltext`, `state`, `created`, and `images`). The report lists the mapped CMS fields, slug conflicts (rows repeating a slug or matching a slug already in the database), media files that are missing under `--media-dir` (reported as unchecked when no media directory is supplied), and per-row validation errors. A dry run writes no article rows and does not create the database.
